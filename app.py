@@ -37,7 +37,7 @@ if "run_global_isolation" not in st.session_state:
 
 
 # Set page configuration
-st.set_page_config(layout="wide", page_title="Pipe Sensor Analysis", page_icon="🔍")
+st.set_page_config(layout="wide", page_title="P-ILI ML App", page_icon="🤖")
 
 def inject_custom_styles():
     st.markdown(
@@ -674,7 +674,16 @@ def plot_segment_scatter(combined_df, year, segment=None):
     st.plotly_chart(fig, use_container_width=True,key=f"segment_distribution_plot_allyears")
 
 # Streamlit App UI with improved layout
-st.title("✨ Inline Inspection Data Matching & Prediction")
+st.markdown(
+    """
+    <div style="display: flex; align-items: center;">
+        <img src="https://em-content.zobj.net/source/animated-noto-color-emoji/356/robot_1f916.gif" alt="Logo" style="width:50px; height:auto; margin-right: 15px;">
+        <h1 style="margin: 0;">P-ILI ML: Inline Inspection Data Matching & Prediction</h1>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
 
 # Create sidebar for controls
 with st.sidebar:
@@ -2368,3 +2377,11 @@ else:
         "clock orientation": ["3:00", "6:30", "12:00", "9:15"]
     })
     st.dataframe(example_data)
+
+# --- Footer
+st.markdown("""<hr style="margin-top: 50px;">""", unsafe_allow_html=True)
+st.markdown("""
+    <div style='text-align: center; font-size: 14px; color: gray;'>
+        © 2025 Tim Asset Integrity PHKT | Version 2.5 | Built with ❤️ using Streamlit
+    </div>
+""", unsafe_allow_html=True)
