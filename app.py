@@ -1251,7 +1251,8 @@ if uploaded_files:
                                 # )
 
                                 # st.plotly_chart(fig, use_container_width=True)
-
+                                
+                                st.write("**Rule Based Defect Matching Visualization**")
                                 # Create figure static plot
                                 fig, ax = plt.subplots(figsize=(12, 8))
 
@@ -1454,6 +1455,46 @@ if uploaded_files:
                     #save to st.state
 
                     st.session_state["defect_matching_results_siamese"] = (matched_df, unmatched_df)
+
+                    # 7.1 Plot matched and unmatched defects
+                    st.write("**Siamese Defect Matching Visualization**")
+
+                    fig, ax = plt.subplots(figsize=(12, 8))
+
+                    # Plot all defects (matched = green, unmatched = red)
+                    for _, row in siamese_df.iterrows():
+                        if pd.isna(row["Distance1"]) or pd.isna(row["Width1"]) or pd.isna(row["Length1"]) or pd.isna(row["Orientation1"]):
+                            continue
+
+                        length_m = row["Length1"] / 1000
+                        width_deg = mm_to_deg(row["Width1"], inside_diameter_mm)
+                        x0 = row["Distance1"] - length_m / 2
+                        y0 = row["Orientation1"] - width_deg / 2
+
+                        color = "green" if row["Match Status"] == "Matched" else "red"
+                        alpha = 0.7 if row["Match Status"] == "Matched" else 0.2
+
+                        rect = patches.Rectangle(
+                            (x0, y0), length_m, width_deg,
+                            linewidth=1, edgecolor=color, facecolor=color, alpha=alpha
+                        )
+                        ax.add_patch(rect)
+
+                    # Plot settings
+                    ax.set_title("All Years Defect Matching (Siamese Similarity)")
+                    ax.set_xlabel("Log Distance (m)")
+                    ax.set_ylabel("Clock Orientation (deg)")
+                    ax.set_xlim(siamese_df["Distance1"].min() - 1, siamese_df["Distance1"].max() + 1)
+                    ax.set_ylim(0, 360)
+                    ax.grid(True)
+
+                    # Custom legend
+                    matched_patch = patches.Patch(color="#00CC00", alpha=0.5, label="Matched Defect")
+                    unmatched_patch = patches.Patch(color="#FF9999", alpha=0.2, label="Unmatched Defect")
+                    ax.legend(handles=[matched_patch, unmatched_patch])
+
+                    # Show in Streamlit
+                    st.pyplot(fig)
 
                     total = len(matched_df) + len(unmatched_df)
                     if total > 0:
