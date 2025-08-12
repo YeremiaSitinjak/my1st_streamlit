@@ -1,0 +1,80 @@
+/* === Moving Gradient Background === */
+html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+    height: 100%;
+    background: linear-gradient(-45deg, #d4fc79, #96e6a1, #ffecd2, #fcb69f);
+    background-size: 300% 300%;
+    animation: gradientBG 25s ease infinite;
+}
+
+@keyframes gradientBG {
+    0% {background-position: 0% 50%;}
+    50% {background-position: 100% 50%;}
+    100% {background-position: 0% 50%;}
+}
+
+/* === App Container Styling === */
+.stApp {
+    background-color: rgba(255, 255, 255, 0.88) !important;
+    border-radius: 12px;
+    padding: 1rem;
+}
+
+/* === Top Header Styling === */
+[data-testid="stHeader"] {
+    background-color: rgba(255, 255, 255, 0.6);
+    backdrop-filter: blur(6px);
+}
+[data-testid="stHeader"] * {
+    color: #333 !important;
+}
+
+section[data-testid="stSidebar"] {
+    background: rgba(255, 255, 255, 0.92);
+    padding: 1.5rem 1rem;
+    border-radius: 16px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+    margin: 20px;
+}
+section[data-testid="stSidebar"] .block-container {
+    padding-top: 0rem;
+    padding-bottom: 0rem;
+}
+
+/* === Scrollbar Styling === */
+::-webkit-scrollbar {
+    width: 6px;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+::-webkit-scrollbar-thumb {
+    background-color: #ccc;
+    border-radius: 10px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: #999;
+}
+
+/* === Button Hover === */
+button[kind="primary"] {
+    transition: 0.3s ease all;
+}
+button[kind="primary"]:hover {
+    transform: scale(1.03);
+    background-color: #4a90e2 !important;
+}
+
+/* === Header Font Styling === */
+h1, h2, h3 {
+    font-family: 'Segoe UI', sans-serif;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+}
+
+/* === Main Content Elevation === */
+section.main > div {
+    background-color: rgba(255,255,255,0.94);
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.06);
+}
