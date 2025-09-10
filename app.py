@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import io
+import json
 from datetime import datetime, time
 import plotly.express as px
 import plotly.graph_objects as go
@@ -746,13 +747,14 @@ if uploaded_files:
                 st.session_state.historical_data = historical_data
         
         # Create tabs for different analyses
-        tab1, tab2, tab3, tab4, tab5= st.tabs([
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7= st.tabs([
             "📊 Overview",
             "🔧 Data Analysis", 
             "🔎 ILI Data Matching", 
             "🛡️ ILI Corrosion Rate & Prediction",
-            "💡 RBI"
-            #"📈 Statistical Tests",
+            "💡 RBI",
+            "📈 Dual Panel Comparison",
+            "CGR"
         ])
         
         # Tab 1: Data Overview
@@ -1452,49 +1454,69 @@ if uploaded_files:
                     st.write("**Defects matched across consecutive years using feature similarity (Siamese-style distance):**")
                     st.dataframe(siamese_df[display_cols], use_container_width=True)
 
-                    #save to st.state
+                    # --- Normalize Siamese matched DataFrame for consistency ---
+                    if "log distance [m]_1" in matched_df.columns:
+                        matched_df["distance1"] = matched_df["log distance [m]_1"]
+                    if "log distance [m]_2" in matched_df.columns:
+                        matched_df["distance2"] = matched_df["log distance [m]_2"]
 
+                    if "depth [%]_1" in matched_df.columns:
+                        matched_df["Depth1"] = matched_df["depth [%]_1"]
+                    if "depth [%]_2" in matched_df.columns:
+                        matched_df["Depth2"] = matched_df["depth [%]_2"]
+
+                    # Add year columns if not already present
+                    if "Year1" not in matched_df.columns:
+                        matched_df["Year1"] = year1
+                    if "Year2" not in matched_df.columns:
+                        matched_df["Year2"] = year2
+
+                    #save to st.state
                     st.session_state["defect_matching_results_siamese"] = (matched_df, unmatched_df)
 
-                    # 7.1 Plot matched and unmatched defects
-                    st.write("**Siamese Defect Matching Visualization**")
+                    # 7.1 Plot matched and unmatched defects (faster ScatterGL)
+                    st.write("**Siamese Defect Matching Visualization (ScatterGL)**")
 
-                    fig, ax = plt.subplots(figsize=(12, 8))
+                    # Assign colors
+                    colors = siamese_df["Match Status"].map(
+                        {"Matched": "green", "Unmatched": "red"}
+                    ).fillna("gray")
 
-                    # Plot all defects (matched = green, unmatched = red)
-                    for _, row in siamese_df.iterrows():
-                        if pd.isna(row["Distance1"]) or pd.isna(row["Width1"]) or pd.isna(row["Length1"]) or pd.isna(row["Orientation1"]):
-                            continue
+                    # Build scatter plot
+                    fig = go.Figure()
 
-                        length_m = row["Length1"] / 1000
-                        width_deg = mm_to_deg(row["Width1"], inside_diameter_mm)
-                        x0 = row["Distance1"] - length_m / 2
-                        y0 = row["Orientation1"] - width_deg / 2
-
-                        color = "green" if row["Match Status"] == "Matched" else "red"
-                        alpha = 0.7 if row["Match Status"] == "Matched" else 0.2
-
-                        rect = patches.Rectangle(
-                            (x0, y0), length_m, width_deg,
-                            linewidth=1, edgecolor=color, facecolor=color, alpha=alpha
+                    fig.add_trace(
+                        go.Scattergl(
+                            x=siamese_df["Distance1"],
+                            y=siamese_df["Orientation1"],
+                            mode="markers",
+                            marker=dict(
+                                color=colors,
+                                size=6,
+                                opacity=0.7,
+                            ),
+                            text=[
+                                f"Year: {row['Year1']}<br>"
+                                f"Distance: {row['Distance1']:.2f} m<br>"
+                                f"Orientation: {row['Orientation1']:.1f}°<br>"
+                                f"Width: {row['Width1']} mm<br>"
+                                f"Length: {row['Length1']} mm<br>"
+                                f"Depth: {row['Depth1']}"
+                                for _, row in siamese_df.iterrows()
+                            ],
+                            hoverinfo="text"
                         )
-                        ax.add_patch(rect)
+                    )
 
-                    # Plot settings
-                    ax.set_title("All Years Defect Matching (Siamese Similarity)")
-                    ax.set_xlabel("Log Distance (m)")
-                    ax.set_ylabel("Clock Orientation (deg)")
-                    ax.set_xlim(siamese_df["Distance1"].min() - 1, siamese_df["Distance1"].max() + 1)
-                    ax.set_ylim(0, 360)
-                    ax.grid(True)
+                    fig.update_layout(
+                        title="All Years Defect Matching (Siamese Similarity, ScatterGL)",
+                        xaxis=dict(title="Log Distance (m)"),
+                        yaxis=dict(title="Clock Orientation (deg)", range=[0, 360]),
+                        height=700,
+                        showlegend=False
+                    )
 
-                    # Custom legend
-                    matched_patch = patches.Patch(color="#00CC00", alpha=0.5, label="Matched Defect")
-                    unmatched_patch = patches.Patch(color="#FF9999", alpha=0.2, label="Unmatched Defect")
-                    ax.legend(handles=[matched_patch, unmatched_patch])
-
-                    # Show in Streamlit
-                    st.pyplot(fig)
+                    st.plotly_chart(fig, use_container_width=True)
 
                     total = len(matched_df) + len(unmatched_df)
                     if total > 0:
@@ -2382,6 +2404,294 @@ if uploaded_files:
                     file_name="rbi_risk_assessment.csv",
                     mime="text/csv"
                 )
+
+            with tab6:
+                st.header("Dual Panel Anomaly Distribution by Year")
+
+                years = sorted(historical_data.keys())
+                if len(years) < 2:
+                    st.warning("Please upload at least 2 years of data to compare.")
+                else:
+                    year1 = st.selectbox("Select top panel year", years, index=0)
+                    year2 = st.selectbox("Select bottom panel year", years, index=1)
+
+                    df1 = historical_data[year1]
+                    df2 = historical_data[year2]
+
+                    # Filter anomalies only
+                    anomalies1 = df1[df1["component/anomaly type"].str.lower().str.contains("anomaly", na=False)]
+                    anomalies2 = df2[df2["component/anomaly type"].str.lower().str.contains("anomaly", na=False)]
+
+                    # Weld positions
+                    welds1 = df1[df1["component/anomaly type"].str.lower().str.contains("weld", na=False)]["log distance [m]"].dropna().unique()
+                    welds2 = df2[df2["component/anomaly type"].str.lower().str.contains("weld", na=False)]["log distance [m]"].dropna().unique()
+
+                    # === Independent start inputs, synced span ===
+                    # Default full span length
+                    full_span = float(min(df1["log distance [m]"].max() - df1["log distance [m]"].min(),
+                                        df2["log distance [m]"].max() - df2["log distance [m]"].min()))
+
+                    st.subheader("Distance Range Selection")
+
+                    col_top, col_bottom = st.columns(2)
+
+                    with col_top:
+                        st.markdown(f"**Top Panel ({year1})**")
+                        top_start = st.number_input(f"{year1} Start [m]",
+                                                    value=float(df1["log distance [m]"].min()),
+                                                    step=10.0)
+                    with col_bottom:
+                        st.markdown(f"**Bottom Panel ({year2})**")
+                        bottom_start = st.number_input(f"{year2} Start [m]",
+                                                    value=float(df2["log distance [m]"].min()),
+                                                    step=10.0)
+
+                    # Window length (span) — fixed
+                    span = st.number_input("Window Length [m]",
+                                        value=full_span if full_span > 0 else 100.0,
+                                        min_value=10.0, step=10.0)
+
+                    # Auto-compute ends to keep spans equal
+                    top_end = top_start + span
+                    bottom_end = bottom_start + span
+
+                    # === Build figure ===
+                    fig = make_subplots(
+                        rows=2, cols=1, shared_xaxes=False, vertical_spacing=0.05,
+                        subplot_titles=(f"Anomalies in {year1}", f"Anomalies in {year2}")
+                    )
+
+                    # --- helper: anomaly scatter
+                    def anomaly_trace(df, year, color):
+                        return go.Scattergl(
+                            x=df["log distance [m]"],
+                            y=df["clock orientation"],
+                            mode="markers",
+                            marker=dict(size=6, color=color),
+                            name=f"{year} anomalies",
+                            customdata=np.stack([
+                                df.get("length [mm]", pd.Series([None]*len(df))),
+                                df.get("width [mm]", pd.Series([None]*len(df))),
+                                df.get("depth [%]", pd.Series([None]*len(df)))
+                            ], axis=-1),
+                            hovertemplate=(
+                                "Distance: %{x:.2f} m<br>"
+                                "Orientation: %{y:.1f}°<br>"
+                                "Length: %{customdata[0]:.2f} mm<br>"
+                                "Width: %{customdata[1]:.2f} mm<br>"
+                                "Depth: %{customdata[2]} %<extra></extra>"
+                            )
+                        )
+
+                    # --- helper: weld line scatter
+                    def weld_trace(welds):
+                        weld_x, weld_y = [], []
+                        for w in welds:
+                            weld_x.extend([w, w, None])   # vertical line
+                            weld_y.extend([0, 360, None]) # full Y
+                        return go.Scattergl(
+                            x=weld_x,
+                            y=weld_y,
+                            mode="lines",
+                            line=dict(color="green", width=1, dash="dash"),
+                            name="Welds",
+                            hoverinfo="skip"
+                        )
+
+                    # Add top panel traces
+                    fig.add_trace(anomaly_trace(anomalies1, year1, "blue"), row=1, col=1)
+                    if len(welds1) > 0:
+                        fig.add_trace(weld_trace(welds1), row=1, col=1)
+
+                    # Add bottom panel traces
+                    fig.add_trace(anomaly_trace(anomalies2, year2, "red"), row=2, col=1)
+                    if len(welds2) > 0:
+                        fig.add_trace(weld_trace(welds2), row=2, col=1)
+
+                    # === Layout tweaks ===
+                    fig.update_layout(
+                        height=750,
+                        hovermode="closest",
+                        showlegend=False
+                    )
+
+                    # Apply independent but synced ranges
+                    fig.update_xaxes(title_text="", range=[top_start, top_end], row=1, col=1)
+                    fig.update_xaxes(title_text="Log Distance [m]", range=[bottom_start, bottom_end], row=2, col=1)
+                    fig.update_yaxes(title_text="Clock Orientation (deg)", range=[0, 360], row=1, col=1)
+                    fig.update_yaxes(title_text="Clock Orientation (deg)", range=[0, 360], row=2, col=1)
+
+                    st.plotly_chart(fig, use_container_width=True)
+            
+            with tab7:
+                st.header("Corrosion Growth Rate (CGR) Optimization")
+
+                # Ensure Siamese results exist (from Tab3)
+                if "defect_matching_results_siamese" not in st.session_state:
+                    st.warning("⚠️ Please run Siamese matching in Tab3 first.")
+                    st.stop()
+
+                # Matching sources: Siamese always, Rule-based if available
+                sources = ["Siamese"]
+                if "defect_matching_results_rule" in st.session_state and st.session_state["defect_matching_results_rule"]:
+                    sources.append("Rule-based")
+
+                # Default to Siamese unless Rule-based was previously selected
+                default_index = 0
+                if st.session_state.get("tab7_source") == "Rule-based" and "Rule-based" in sources:
+                    default_index = sources.index("Rule-based")
+
+                method = st.radio("Select matching method for CGR", sources, index=default_index, key="tab7_source")
+
+                if method == "Siamese":
+                    matched_df, unmatched_df = st.session_state["defect_matching_results_siamese"]
+                else:
+                    matched_df, unmatched_df = st.session_state["defect_matching_results_rule"]
+
+                if matched_df is None or matched_df.empty:
+                    st.info(f"No {method} matches found across uploaded years.")
+                    st.stop()
+
+                # --- Year selection ---
+                years = sorted(historical_data.keys())
+                if len(years) < 3:
+                    st.warning("Please upload at least 3 years of data for validation.")
+                    st.stop()
+
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    year1 = st.selectbox("ILI1 (baseline)", years, index=0, key="tab7_y1")
+                with c2:
+                    year2 = st.selectbox("ILI2 (reference)", years, index=1, key="tab7_y2")
+                with c3:
+                    year3 = st.selectbox("ILI3 (validation)", years, index=2, key="tab7_y3")
+
+                threshold = st.number_input("Depth threshold (%)", min_value=0.0, value=10.0, step=1.0)
+                tol = st.number_input("Distance tolerance (m)", min_value=0.0, value=0.5, step=0.1)
+
+                # --- Column selection (based on your actual data structure) ---
+                def pick_first_col(df, candidates, default=None):
+                    for c in candidates:
+                        if c in df.columns:
+                            return c
+                    return default
+
+                dist_col = pick_first_col(matched_df, ["Distance2", "Distance1"])
+                d1_col   = pick_first_col(matched_df, ["Depth1"])
+                d2_col   = pick_first_col(matched_df, ["Depth2"])
+
+                if not all([dist_col, d1_col, d2_col]):
+                    st.error("Matched dataset missing required columns for distance/depth.")
+                    st.stop()
+
+                # --- Validate years ---
+                try:
+                    y1i, y2i, y3i = int(str(year1)), int(str(year2)), int(str(year3))
+                except Exception:
+                    st.error("Year labels must be numeric (e.g., 2014, 2020, 2025).")
+                    st.stop()
+                if not (y1i < y2i < y3i):
+                    st.warning("Select years in increasing order: ILI1 < ILI2 < ILI3.")
+                    st.stop()
+
+                dt12, dt23 = y2i - y1i, y3i - y2i
+                if dt12 <= 0 or dt23 <= 0:
+                    st.error("Time intervals must be positive.")
+                    st.stop()
+
+                # --- Extract distances/depths from matched set ---
+                d1 = pd.to_numeric(matched_df[d1_col], errors="coerce")
+                d2 = pd.to_numeric(matched_df[d2_col], errors="coerce")
+                ref_dist = pd.to_numeric(matched_df[dist_col], errors="coerce")
+
+                # --- CGR prediction ---
+                cgr = (d2 - d1) / dt12
+                pred_depth3 = d2 + cgr * dt23
+
+                # --- Actual Year3 data ---
+                df3 = historical_data[year3].copy()
+                if "component/anomaly type" in df3.columns:
+                    df3 = df3[df3["component/anomaly type"].str.contains("anomaly", case=False, na=False)]
+
+                x3_col = pick_first_col(df3, ["log distance [m]", "distance", "Distance"])
+                depth3_col = pick_first_col(df3, ["depth [%]", "Depth [%]", "depth"])
+                if not (x3_col and depth3_col):
+                    st.error(f"Validation dataset {year3} missing distance or depth columns.")
+                    st.stop()
+
+                df3[x3_col] = pd.to_numeric(df3[x3_col], errors="coerce")
+                df3[depth3_col] = pd.to_numeric(df3[depth3_col], errors="coerce")
+                df3 = df3.dropna(subset=[x3_col, depth3_col])
+
+                # --- Compare predicted vs actual ---
+                results = []
+                for dist_val, pred_d in zip(ref_dist, pred_depth3):
+                    if pd.isna(dist_val) or pd.isna(pred_d):
+                        continue
+                    near = df3.loc[(df3[x3_col] - dist_val).abs() <= tol, depth3_col]
+                    actual = near.max() if not near.empty else 0.0
+
+                    if pred_d >= threshold and actual >= threshold:
+                        status = "TP"
+                    elif pred_d < threshold and actual >= threshold:
+                        status = "FN"
+                    elif pred_d >= threshold and actual < threshold:
+                        status = "FP"
+                    else:
+                        status = "OK"
+
+                    results.append({
+                        "distance": dist_val,
+                        "pred_depth": float(pred_d),
+                        "actual_depth": float(actual),
+                        "status": status
+                    })
+
+                res_df = pd.DataFrame(results)
+                if res_df.empty:
+                    st.info("No comparable points found within tolerance.")
+                    st.stop()
+
+                # --- Metrics ---
+                tp, fn, fp = (res_df["status"] == "TP").sum(), (res_df["status"] == "FN").sum(), (res_df["status"] == "FP").sum()
+                capture_rate = tp / (tp + fn) if (tp + fn) > 0 else 0
+                precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+
+                st.subheader("Summary")
+                st.dataframe(pd.DataFrame({
+                    "Metric": ["True Positives", "False Negatives", "False Positives", "Capture Rate", "Precision"],
+                    "Value": [tp, fn, fp, f"{capture_rate:.2%}", f"{precision:.2%}"]
+                }))
+
+                # --- Chart ---
+                fig = go.Figure()
+                for status, color in [("TP", "green"), ("FN", "red"), ("FP", "orange"), ("OK", "gray")]:
+                    sub = res_df[res_df["status"] == status]
+                    if not sub.empty:
+                        fig.add_trace(go.Scattergl(
+                            x=sub["distance"], y=sub["pred_depth"],
+                            mode="markers",
+                            marker=dict(color=color, size=8, opacity=0.8),
+                            name=f"Pred {status}",
+                            hovertemplate="Distance: %{x:.2f} m<br>Pred Depth: %{y:.1f}%<extra></extra>"
+                        ))
+
+                fig.add_trace(go.Scattergl(
+                    x=res_df["distance"], y=res_df["actual_depth"],
+                    mode="markers",
+                    marker=dict(color="blue", size=7, symbol="x"),
+                    name="Actual",
+                    hovertemplate="Distance: %{x:.2f} m<br>Actual Depth: %{y:.1f}%<extra></extra>"
+                ))
+
+                fig.add_hline(y=threshold, line=dict(color="black", dash="dash"), annotation_text=f"Threshold {threshold:.1f}%")
+                fig.update_layout(
+                    xaxis_title="Log Distance [m]",
+                    yaxis_title="Depth [%]",
+                    height=640,
+                    legend_title="Series"
+                )
+                st.plotly_chart(fig, use_container_width=True)
 
 
 
