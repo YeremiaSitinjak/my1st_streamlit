@@ -2524,29 +2524,28 @@ if uploaded_files:
                     st.plotly_chart(fig, use_container_width=True)
             
             with tab7:
-                st.header("Corrosion Growth Rate (CGR) Optimization")
+                st.header("Corrosion Growth Rate (CGR) Validation")
 
-                # Ensure Siamese results exist (from Tab3)
+                # --- Matching source selector (like Tab4) ---
                 if "defect_matching_results_siamese" not in st.session_state:
                     st.warning("⚠️ Please run Siamese matching in Tab3 first.")
                     st.stop()
 
-                # Matching sources: Siamese always, Rule-based if available
                 sources = ["Siamese"]
                 if "defect_matching_results_rule" in st.session_state and st.session_state["defect_matching_results_rule"]:
                     sources.append("Rule-based")
 
-                # Default to Siamese unless Rule-based was previously selected
+                # Remember previous choice, default to Siamese
                 default_index = 0
                 if st.session_state.get("tab7_source") == "Rule-based" and "Rule-based" in sources:
                     default_index = sources.index("Rule-based")
 
-                method = st.radio("Select matching method for CGR", sources, index=default_index, key="tab7_source")
+                method = st.radio("Select matching method", sources, index=default_index, key="tab7_source")
 
                 if method == "Siamese":
-                    matched_df, unmatched_df = st.session_state["defect_matching_results_siamese"]
+                    matched_df, _ = st.session_state["defect_matching_results_siamese"]
                 else:
-                    matched_df, unmatched_df = st.session_state["defect_matching_results_rule"]
+                    matched_df, _ = st.session_state["defect_matching_results_rule"]
 
                 if matched_df is None or matched_df.empty:
                     st.info(f"No {method} matches found across uploaded years.")
@@ -2566,25 +2565,14 @@ if uploaded_files:
                 with c3:
                     year3 = st.selectbox("ILI3 (validation)", years, index=2, key="tab7_y3")
 
-                threshold = st.number_input("Depth threshold (%)", min_value=0.0, value=10.0, step=1.0)
-                tol = st.number_input("Distance tolerance (m)", min_value=0.0, value=0.5, step=0.1)
+                # --- Single tolerance (%) ---
+                tol_pct = st.slider("Tolerance (%)", min_value=1, max_value=50, value=10, step=1)
 
-                # --- Column selection (based on your actual data structure) ---
-                def pick_first_col(df, candidates, default=None):
-                    for c in candidates:
-                        if c in df.columns:
-                            return c
-                    return default
+                # --- Select columns ---
+                dist_col = "Distance2" if "Distance2" in matched_df.columns else "Distance1"
+                d1_col, d2_col = "Depth1", "Depth2"
 
-                dist_col = pick_first_col(matched_df, ["Distance2", "Distance1"])
-                d1_col   = pick_first_col(matched_df, ["Depth1"])
-                d2_col   = pick_first_col(matched_df, ["Depth2"])
-
-                if not all([dist_col, d1_col, d2_col]):
-                    st.error("Matched dataset missing required columns for distance/depth.")
-                    st.stop()
-
-                # --- Validate years ---
+                # --- Years check ---
                 try:
                     y1i, y2i, y3i = int(str(year1)), int(str(year2)), int(str(year3))
                 except Exception:
@@ -2595,27 +2583,23 @@ if uploaded_files:
                     st.stop()
 
                 dt12, dt23 = y2i - y1i, y3i - y2i
-                if dt12 <= 0 or dt23 <= 0:
-                    st.error("Time intervals must be positive.")
-                    st.stop()
 
-                # --- Extract distances/depths from matched set ---
+                # --- Predictions ---
                 d1 = pd.to_numeric(matched_df[d1_col], errors="coerce")
                 d2 = pd.to_numeric(matched_df[d2_col], errors="coerce")
                 ref_dist = pd.to_numeric(matched_df[dist_col], errors="coerce")
 
-                # --- CGR prediction ---
                 cgr = (d2 - d1) / dt12
                 pred_depth3 = d2 + cgr * dt23
 
-                # --- Actual Year3 data ---
+                # --- Actual Year3 anomalies ---
                 df3 = historical_data[year3].copy()
                 if "component/anomaly type" in df3.columns:
                     df3 = df3[df3["component/anomaly type"].str.contains("anomaly", case=False, na=False)]
 
-                x3_col = pick_first_col(df3, ["log distance [m]", "distance", "Distance"])
-                depth3_col = pick_first_col(df3, ["depth [%]", "Depth [%]", "depth"])
-                if not (x3_col and depth3_col):
+                x3_col = "log distance [m]"
+                depth3_col = "depth [%]"
+                if x3_col not in df3.columns or depth3_col not in df3.columns:
                     st.error(f"Validation dataset {year3} missing distance or depth columns.")
                     st.stop()
 
@@ -2623,74 +2607,63 @@ if uploaded_files:
                 df3[depth3_col] = pd.to_numeric(df3[depth3_col], errors="coerce")
                 df3 = df3.dropna(subset=[x3_col, depth3_col])
 
-                # --- Compare predicted vs actual ---
-                results = []
+                # --- Determine min actual reportable depth ---
+                min_actual_depth = df3[depth3_col].min()
+
+                # --- Filter predictions below min actual depth ---
+                valid_mask = pred_depth3 >= min_actual_depth
+                ref_dist = ref_dist[valid_mask]
+                pred_depth3 = pred_depth3[valid_mask]
+
+                # --- Convert tolerance to actual values ---
+                pipe_length = df3[x3_col].max() - df3[x3_col].min()
+                dist_tol = pipe_length * (tol_pct / 100)
+                depth_tol = tol_pct  # directly in %
+
+                # --- Compare ---
+                matched_count = 0
                 for dist_val, pred_d in zip(ref_dist, pred_depth3):
                     if pd.isna(dist_val) or pd.isna(pred_d):
                         continue
-                    near = df3.loc[(df3[x3_col] - dist_val).abs() <= tol, depth3_col]
-                    actual = near.max() if not near.empty else 0.0
+                    near = df3.loc[(df3[x3_col] - dist_val).abs() <= dist_tol]
+                    if not near.empty and (near[depth3_col] - pred_d).abs().min() <= depth_tol:
+                        matched_count += 1
 
-                    if pred_d >= threshold and actual >= threshold:
-                        status = "TP"
-                    elif pred_d < threshold and actual >= threshold:
-                        status = "FN"
-                    elif pred_d >= threshold and actual < threshold:
-                        status = "FP"
-                    else:
-                        status = "OK"
+                total_pred = len(ref_dist.dropna())
+                capture_rate = matched_count / total_pred if total_pred > 0 else 0
 
-                    results.append({
-                        "distance": dist_val,
-                        "pred_depth": float(pred_d),
-                        "actual_depth": float(actual),
-                        "status": status
-                    })
-
-                res_df = pd.DataFrame(results)
-                if res_df.empty:
-                    st.info("No comparable points found within tolerance.")
-                    st.stop()
-
-                # --- Metrics ---
-                tp, fn, fp = (res_df["status"] == "TP").sum(), (res_df["status"] == "FN").sum(), (res_df["status"] == "FP").sum()
-                capture_rate = tp / (tp + fn) if (tp + fn) > 0 else 0
-                precision = tp / (tp + fp) if (tp + fp) > 0 else 0
-
-                st.subheader("Summary")
-                st.dataframe(pd.DataFrame({
-                    "Metric": ["True Positives", "False Negatives", "False Positives", "Capture Rate", "Precision"],
-                    "Value": [tp, fn, fp, f"{capture_rate:.2%}", f"{precision:.2%}"]
-                }))
+                # --- Show metric ---
+                st.subheader("Capture Rate")
+                st.metric("Matched Defects (%)", f"{capture_rate:.2%}")
 
                 # --- Chart ---
                 fig = go.Figure()
-                for status, color in [("TP", "green"), ("FN", "red"), ("FP", "orange"), ("OK", "gray")]:
-                    sub = res_df[res_df["status"] == status]
-                    if not sub.empty:
-                        fig.add_trace(go.Scattergl(
-                            x=sub["distance"], y=sub["pred_depth"],
-                            mode="markers",
-                            marker=dict(color=color, size=8, opacity=0.8),
-                            name=f"Pred {status}",
-                            hovertemplate="Distance: %{x:.2f} m<br>Pred Depth: %{y:.1f}%<extra></extra>"
-                        ))
 
+                # Predictions (o markers)
                 fig.add_trace(go.Scattergl(
-                    x=res_df["distance"], y=res_df["actual_depth"],
+                    x=ref_dist, y=pred_depth3,
                     mode="markers",
-                    marker=dict(color="blue", size=7, symbol="x"),
-                    name="Actual",
+                    marker=dict(color="orange", size=8, symbol="circle"),
+                    name=f"Predicted {year3} (o)",
+                    hovertemplate="Distance: %{x:.2f} m<br>Predicted Depth: %{y:.1f}%<extra></extra>"
+                ))
+
+                # Actual (x markers)
+                fig.add_trace(go.Scattergl(
+                    x=df3[x3_col], y=df3[depth3_col],
+                    mode="markers",
+                    marker=dict(color="blue", size=8, symbol="x"),
+                    name=f"Actual {year3} (x)",
                     hovertemplate="Distance: %{x:.2f} m<br>Actual Depth: %{y:.1f}%<extra></extra>"
                 ))
 
-                fig.add_hline(y=threshold, line=dict(color="black", dash="dash"), annotation_text=f"Threshold {threshold:.1f}%")
                 fig.update_layout(
                     xaxis_title="Log Distance [m]",
                     yaxis_title="Depth [%]",
                     height=640,
                     legend_title="Series"
                 )
+
                 st.plotly_chart(fig, use_container_width=True)
 
 
