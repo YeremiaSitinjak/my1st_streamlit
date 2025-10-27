@@ -41,89 +41,127 @@ if "run_global_isolation" not in st.session_state:
 st.set_page_config(layout="wide", page_title="P-ILI ML App", page_icon="🤖")
 
 def inject_custom_styles():
-    st.markdown(
-        """
-        <style>
-        /* === Moving Gradient Background === */
-        html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
-            height: 100%;
-            background: linear-gradient(-45deg, #d4fc79, #96e6a1, #ffecd2, #fcb69f);
-            background-size: 300% 300%;
-            animation: gradientBG 25s ease infinite;
-        }
+    import base64
 
-        @keyframes gradientBG {
-            0% {background-position: 0% 50%;}
-            50% {background-position: 100% 50%;}
-            100% {background-position: 0% 50%;}
-        }
+    # Encode the background image
+    with open("bg.jpg", "rb") as img:
+        encoded = base64.b64encode(img.read()).decode()
+
+    st.markdown(
+        f"""
+        <style>
+        /* === Static Background Image === */
+        html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {{
+            height: 100%;
+            background: url("data:image/jpeg;base64,{encoded}") no-repeat center center fixed;
+            background-size: cover;
+        }}
+
+        /* Optional: light overlay to enhance text readability */
+        [data-testid="stAppViewContainer"]::before {{
+            content: "";
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255, 255, 255, 0.15);  /* adjust 0.15–0.3 for brightness */
+            z-index: -1;
+        }}
 
         /* === App Container Styling === */
-        .stApp {
+        .stApp {{
             background-color: rgba(255, 255, 255, 0.88) !important;
             border-radius: 12px;
             padding: 1rem;
-        }
+        }}
 
         /* === Top Header Styling === */
-        [data-testid="stHeader"] {
+        [data-testid="stHeader"] {{
             background-color: rgba(255, 255, 255, 0.6);
             backdrop-filter: blur(6px);
-        }
-        [data-testid="stHeader"] * {
-            color: #333 !important;
-        }
+        }}
+        [data-testid="stHeader"] * {{
+            color: #111 !important;
+        }}
 
-        section[data-testid="stSidebar"] {
+        /* === Sidebar Styling === */
+        section[data-testid="stSidebar"] {{
             background: rgba(255, 255, 255, 0.92);
             padding: 1.5rem 1rem;
             border-radius: 16px;
             box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
             margin: 20px;
-        }
-        section[data-testid="stSidebar"] .block-container {
+        }}
+        section[data-testid="stSidebar"] .block-container {{
             padding-top: 0rem;
             padding-bottom: 0rem;
-        }
+        }}
 
         /* === Scrollbar Styling === */
-        ::-webkit-scrollbar {
+        ::-webkit-scrollbar {{
             width: 6px;
-        }
-        ::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        ::-webkit-scrollbar-thumb {
+        }}
+        ::-webkit-scrollbar-thumb {{
             background-color: #ccc;
             border-radius: 10px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
+        }}
+        ::-webkit-scrollbar-thumb:hover {{
             background: #999;
-        }
+        }}
 
         /* === Button Hover === */
-        button[kind="primary"] {
+        button[kind="primary"] {{
             transition: 0.3s ease all;
-        }
-        button[kind="primary"]:hover {
+        }}
+        button[kind="primary"]:hover {{
             transform: scale(1.03);
             background-color: #4a90e2 !important;
-        }
+        }}
 
         /* === Header Font Styling === */
-        h1, h2, h3 {
+        h1, h2, h3 {{
             font-family: 'Segoe UI', sans-serif;
             font-weight: 600;
             letter-spacing: -0.5px;
-        }
+        }}
 
         /* === Main Content Elevation === */
-        section.main > div {
+        section.main > div {{
             background-color: rgba(255,255,255,0.94);
             border-radius: 12px;
             padding: 20px;
             box-shadow: 0 4px 14px rgba(0,0,0,0.06);
-        }
+        }}
+
+        /* === Expander Styling === */
+        div[data-testid="stExpander"] {{
+            background-color: #ffffff !important;  /* solid white body */
+            border-radius: 12px !important;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+            margin-bottom: 1rem !important;
+        }}
+
+        /* Expander header (summary section) */
+        div[data-testid="stExpander"] summary {{
+            background-color: #f9f9f9 !important;  /* light header */
+            border-radius: 12px 12px 0 0 !important;
+            font-weight: 600 !important;
+            color: #222 !important;
+            padding: 0.6rem 1rem !important;
+        }}
+
+        /* Expander content area */
+        div[data-testid="stExpander"] > div:nth-child(2) {{
+            background-color: #ffffff !important;
+            border-radius: 0 0 12px 12px !important;
+            padding: 1rem !important;
+            color: #111 !important;
+        }}
+
+        /* Hover effect */
+        div[data-testid="stExpander"]:hover {{
+            box-shadow: 0 4px 12px rgba(0,0,0,0.12);
+            transition: 0.25s ease-in-out;
+        }}
+        
         </style>
         """,
         unsafe_allow_html=True
@@ -674,6 +712,15 @@ def plot_segment_scatter(combined_df, year, segment=None):
     )
     st.plotly_chart(fig, use_container_width=True,key=f"segment_distribution_plot_allyears")
 
+# Folias model for ASME B31g
+def folias_M(L, D, t, method):
+    z = (L**2) / (D * t + 1e-12)
+    if "Original" in method:
+        M = np.where(z <= 20, 1 + 0.8 * (z**2)/(1 + 0.31*z**2), 1.0015 + 0.025*z)
+    else:
+        M = np.where(z <= 50, 1 + 0.6275*z - 0.003375*z**2, 0.032*(z**0.5)**3.3)
+    return np.clip(M, 1.0, 50.0)
+
 # Streamlit App UI with improved layout
 st.markdown(
     """
@@ -810,7 +857,7 @@ if uploaded_files:
 
             # Add Go to Distance UI
             with st.form(key="zoom_form"):
-                col1, col2, col3 = st.columns([3, 1, 1])
+                col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
                 with col1:
                     goto_distance = st.number_input(
                         "Go to Distance (left edge, meters):",
@@ -828,6 +875,8 @@ if uploaded_files:
                         step=1.0
                     )
                 with col3:
+                    view_mode = st.selectbox("View", ["2D Scatter", "3D Pipeline"], index=0)
+                with col4:
                     go_button = st.form_submit_button("Go / Zoom")
 
             with st.spinner("Preparing scatter plots..."):
@@ -880,6 +929,10 @@ if uploaded_files:
                     "<extra></extra>"
                 ))
 
+                x = anomaly_df["log distance [m]"]
+                y = anomaly_df["clock orientation"]
+                z = anomaly_df.get("depth [%]", pd.Series([0] * len(anomaly_df)))
+
                 # Get weld positions for this year
                 weld_positions = df[df["component/anomaly type"].str.lower().str.contains("weld", na=False)]["log distance [m]"].dropna().unique()
 
@@ -912,55 +965,105 @@ if uploaded_files:
                 #)
 
                 #scatter plot loop
-                fig.update_layout(
-                    title=f"Anomaly Distribution in {year}",
-                    xaxis_title="Log Distance (m)",
-                    yaxis_title="Clock Orientation (deg)",
-                    shapes=shapes,
-                    showlegend=False,
-                    hovermode='closest',
-                    xaxis=dict(
-                        showspikes=True,
-                        spikemode='across',
-                        spikesnap='cursor',
-                        showline=True,
-                        spikethickness=1,
-                        spikecolor="black"
-                    ),
-                    yaxis=dict(
-                        showspikes=True,
-                        spikemode='across',
-                        spikesnap='cursor',
-                        showline=True,
-                        spikethickness=1,
-                        spikecolor="black"
-                    ),
-                    hoverlabel=dict(bgcolor="white", font_size=12)
-                )
+                if view_mode == "2D Scatter":
+                    # --- Classic Scatter 2D ---
+                    fig = go.Figure(go.Scattergl(
+                        x=x,
+                        y=y,
+                        mode='markers',
+                        marker=dict(color=z, colorscale="RdYlGn_r", size=6, colorbar=dict(title="Depth [%]")),
+                        name="Anomaly Center",
+                        hovertemplate="Distance: %{x:.2f} m<br>Orientation: %{y:.1f}°<br>Depth: %{marker.color:.2f}%<extra></extra>"
+                    ))
+                    for weld_x in weld_positions:
+                        fig.add_vline(x=weld_x, line_width=1, line_dash="dash", line_color="green")
 
-                # Fast approach - limit number of welds and remove annotations
-                if len(weld_positions) > 30:
-                    # Sample evenly spaced welds
-                    indices = np.linspace(0, len(weld_positions)-1, 30, dtype=int)
-                    weld_positions = weld_positions[indices]
-
-                # Add vertical lines for welds
-                for weld_x in weld_positions:
-                    fig.add_vline(
-                        x=weld_x,
-                        line_width=1,
-                        line_dash="dash",
-                        line_color="green",
-                        annotation_text="Weld",
-                        #annotation_position="top left"
+                    fig.update_layout(
+                        title=f"Anomaly Distribution in {year}",
+                        xaxis_title="Log Distance (m)",
+                        yaxis_title="Clock Orientation (°)",
+                        hovermode="closest",
+                        height=650
                     )
+
+                else:
+                    # --- 3D Pipeline View (wrapped welds + realistic tube) ---
+                    radius = 150  # approximate pipe radius for visualization
+                    color_scale = "Turbo"
+
+                    fig = go.Figure()
+
+                    # --- 1. Plot anomalies as colored points around the pipe ---
+                    fig.add_trace(go.Scatter3d(
+                        x=x,  # pipe distance
+                        y=np.cos(np.deg2rad(y)) * radius,
+                        z=np.sin(np.deg2rad(y)) * radius,
+                        mode="markers",
+                        marker=dict(
+                            size=4,
+                            color=z,
+                            colorscale=color_scale,
+                            opacity=0.9,
+                            colorbar=dict(title="Depth [%]")
+                        ),
+                        name="Anomalies",
+                        hovertemplate="Distance: %{x:.2f} m<br>Depth: %{marker.color:.2f}%<extra></extra>"
+                    ))
+
+                    # --- 2. Add circular weld rings (wrapped) ---
+                    theta = np.linspace(0, 2 * np.pi, 60)
+                    for weld_x in weld_positions:
+                        fig.add_trace(go.Scatter3d(
+                            x=[weld_x] * len(theta),
+                            y=radius * np.cos(theta),
+                            z=radius * np.sin(theta),
+                            mode="lines",
+                            line=dict(color="green", width=3),
+                            name=f"Weld @ {weld_x:.2f} m",
+                            hoverinfo="none"
+                        ))
+
+                    # --- 3. Optional: pipe body surface (gives solid tube look) ---
+                    pipe_x = np.linspace(min(x), max(x), 80)
+                    pipe_theta = np.linspace(0, 2 * np.pi, 50)
+                    X, T = np.meshgrid(pipe_x, pipe_theta)
+                    Y = radius * np.cos(T)
+                    Z = radius * np.sin(T)
+                    pipe_surface = go.Surface(
+                        x=X, y=Y, z=Z,
+                        showscale=False,
+                        opacity=0.1,  # semi-transparent body
+                        colorscale=[[0, "#CCCCCC"], [1, "#AAAAAA"]],
+                        hoverinfo="none"
+                    )
+                    fig.add_trace(pipe_surface)
+
+                    # --- 4. Layout configuration ---
+                    fig.update_layout(
+                        title=f"3D Pipeline View for {year}",
+                        scene=dict(
+                            xaxis_title="Pipe Length (m)",
+                            yaxis_title="Circumference (cosθ)",
+                            zaxis_title="Circumference (sinθ)",
+                            xaxis=dict(backgroundcolor="rgb(240,240,240)"),
+                            yaxis=dict(backgroundcolor="rgb(240,240,240)"),
+                            zaxis=dict(backgroundcolor="rgb(240,240,240)"),
+                            aspectmode="manual",
+                            aspectratio=dict(x=5, y=1.5, z=1.5)
+                        ),
+                        height=700,
+                        paper_bgcolor="rgb(250,250,250)",
+                        plot_bgcolor="rgb(250,250,250)",
+                        showlegend=False
+                    )
+
                     progress_bar.progress(len(weld_positions))
                 
                 # 
-                if st.session_state.get("xaxis_range") is not None:
+                if st.session_state.get("xaxis_range") is not None and view_mode == "2D Scatter":
                     fig.update_xaxes(range=st.session_state.xaxis_range)
                     fig.update_yaxes(range=[ymin, ymax])
-                
+
                 st.plotly_chart(fig, use_container_width=True)
                 
                 # Set the x-axis range if Go button is pressed
@@ -1474,49 +1577,87 @@ if uploaded_files:
                     #save to st.state
                     st.session_state["defect_matching_results_siamese"] = (matched_df, unmatched_df)
 
-                    # 7.1 Plot matched and unmatched defects (faster ScatterGL)
+                    # 7.1 Plot matched and unmatched defects (ScatterGL)
                     st.write("**Siamese Defect Matching Visualization (ScatterGL)**")
 
-                    # Assign colors
-                    colors = siamese_df["Match Status"].map(
-                        {"Matched": "green", "Unmatched": "red"}
-                    ).fillna("gray")
-
-                    # Build scatter plot
                     fig = go.Figure()
 
-                    fig.add_trace(
-                        go.Scattergl(
-                            x=siamese_df["Distance1"],
-                            y=siamese_df["Orientation1"],
-                            mode="markers",
-                            marker=dict(
-                                color=colors,
-                                size=6,
-                                opacity=0.7,
-                            ),
-                            text=[
-                                f"Year: {row['Year1']}<br>"
-                                f"Distance: {row['Distance1']:.2f} m<br>"
-                                f"Orientation: {row['Orientation1']:.1f}°<br>"
-                                f"Width: {row['Width1']} mm<br>"
-                                f"Length: {row['Length1']} mm<br>"
-                                f"Depth: {row['Depth1']}"
-                                for _, row in siamese_df.iterrows()
-                            ],
-                            hoverinfo="text"
-                        )
-                    )
+                    # --- Matched Year1 (green circle) ---
+                    fig.add_trace(go.Scattergl(
+                        x=matched_df["Distance1"], y=matched_df["Orientation1"],
+                        mode="markers",
+                        marker=dict(color="green", size=7, symbol="circle"),
+                        name="Matched Year1",
+                        customdata=matched_df["Depth1"],
+                        hovertemplate=(
+                            "Year: %{text}<br>"
+                            "Distance: %{x:.2f} m<br>"
+                            "Orientation: %{y:.1f}°<br>"
+                            "Depth: %{customdata}%<extra></extra>"
+                        ),
+                        text=matched_df["Year1"]
+                    ))
 
+                    # --- Matched Year2 (green square) ---
+                    fig.add_trace(go.Scattergl(
+                        x=matched_df["Distance2"], y=matched_df["Orientation2"],
+                        mode="markers",
+                        marker=dict(color="green", size=7, symbol="square"),
+                        name="Matched Year2",
+                        customdata=matched_df["Depth2"],
+                        hovertemplate=(
+                            "Year: %{text}<br>"
+                            "Distance: %{x:.2f} m<br>"
+                            "Orientation: %{y:.1f}°<br>"
+                            "Depth: %{customdata}%<extra></extra>"
+                        ),
+                        text=matched_df["Year2"]
+                    ))
+
+                    # --- Unmatched Year1 (red circle) ---
+                    if not unmatched_df.empty:
+                        fig.add_trace(go.Scattergl(
+                            x=unmatched_df["Distance1"], y=unmatched_df["Orientation1"],
+                            mode="markers",
+                            marker=dict(color="red", size=7, symbol="circle"),
+                            name="Unmatched Year1",
+                            customdata=unmatched_df["Depth1"],
+                            hovertemplate=(
+                                "Year: %{text}<br>"
+                                "Distance: %{x:.2f} m<br>"
+                                "Orientation: %{y:.1f}°<br>"
+                                "Depth: %{customdata}%<extra></extra>"
+                            ),
+                            text=unmatched_df["Year1"]
+                        ))
+
+                        # --- Unmatched Year2 (red square) ---
+                        fig.add_trace(go.Scattergl(
+                            x=unmatched_df["Distance2"], y=unmatched_df["Orientation2"],
+                            mode="markers",
+                            marker=dict(color="red", size=7, symbol="square"),
+                            name="Unmatched Year2",
+                            customdata=unmatched_df["Depth2"],
+                            hovertemplate=(
+                                "Year: %{text}<br>"
+                                "Distance: %{x:.2f} m<br>"
+                                "Orientation: %{y:.1f}°<br>"
+                                "Depth: %{customdata}%<extra></extra>"
+                            ),
+                            text=unmatched_df["Year2"]
+                        ))
+
+                    # --- Layout ---
                     fig.update_layout(
                         title="All Years Defect Matching (Siamese Similarity, ScatterGL)",
                         xaxis=dict(title="Log Distance (m)"),
                         yaxis=dict(title="Clock Orientation (deg)", range=[0, 360]),
                         height=700,
-                        showlegend=False
+                        legend_title="Defect Category"
                     )
 
                     st.plotly_chart(fig, use_container_width=True)
+
 
                     total = len(matched_df) + len(unmatched_df)
                     if total > 0:
@@ -1842,7 +1983,7 @@ if uploaded_files:
                             best_rf, y_pred, best_params = run_ml_corrosion_prediction(X_train, y_train, X_test, param_grid)
 
                             st.write(f"**Best Hyperparameters:** {best_params}")
-                            st.write(f"**Tuned MAE:** {mean_absolute_error(y_test, y_pred):.3f} mm | **Tuned R²:** {r2_score(y_test, y_pred):.3f}")
+                            
 
                             # Set a baseline future year (e.g., 5 years ahead)
                             baseline_year = int(matched_df["Year2"].max()) + 5
@@ -2139,6 +2280,163 @@ if uploaded_files:
                 #     else:
                 #         st.info("Adjust pipeline and operating conditions, then click the button to run thinning analysis.")
 
+                #ASME B31G
+                with st.expander("ASME B31G Assessment", expanded=False):
+                    st.subheader("Remaining Strength Evaluation per ASME B31G (Original & Modified)")
+
+                    # --- User Inputs ---
+                    D_mm = st.number_input("Pipe Diameter (mm)", 100.0, 2000.0, 304.8, step=1.0)
+                    t_mm = st.number_input("Wall Thickness (mm)", 1.0, 50.0, 12.7, step=0.1)
+                    SMYS_MPa = st.number_input("SMYS (MPa)", 100.0, 700.0, 414.0, step=10.0)
+                    MAOP_MPa = st.number_input("MAOP (MPa)", 0.1, 20.0, 8.0, step=0.1)
+                    method = st.radio("Select ASME B31G Variant", ["Original (z≤20)", "Modified (z≤50)"], index=1)
+                    unit = st.radio("Display Unit", ["MPa", "psig"], index=1, horizontal=True)
+
+                    # --- Extract anomaly data ---
+                    ili_df = df[df["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
+                    if ili_df.empty:
+                        st.warning("No anomaly data found in this dataset for ASME B31G analysis.")
+                    else:
+                        # --- Convert and compute base values ---
+                        ili_df["depth [mm]"] = ili_df["depth [%]"] * t_mm / 100
+                        ili_df["t_remaining"] = t_mm - ili_df["depth [mm]"]
+
+                        # --- Folias bulging factor ---
+                        def folias_M(L_mm, D_mm, t_mm, method):
+                            z = (L_mm / (D_mm * t_mm) ** 0.5)
+                            if method.startswith("Original"):
+                                return np.where(z <= 20, np.sqrt(1 + 0.8 * z ** 2 / (1 + 0.31 * z ** 2)),
+                                                1.001 * np.sqrt(1 + 0.31 * z ** 2))
+                            else:  # Modified
+                                return np.where(z <= 50, 1 + 0.6275 * z - 0.003375 * z ** 2,
+                                                0.032 * z + 3.3)
+
+                        ili_df["M"] = folias_M(ili_df["length [mm]"], D_mm, t_mm, method)
+
+                        # --- Compute base pressures ---
+                        Sf = 1.1 * SMYS_MPa
+                        ili_df["P0 (MPa)"] = 2 * Sf * t_mm / D_mm
+                        ili_df["Pf (MPa)"] = ili_df["P0 (MPa)"] * (
+                            1 - 0.85 * ili_df["depth [mm]"] / t_mm
+                        ) / (
+                            1 - 0.85 * ili_df["depth [mm]"] / t_mm * (1 - 1 / ili_df["M"])
+                        )
+
+                        # --- Minimum safe wall thickness per ASME ---
+                        ili_df["t_min_safe (mm)"] = MAOP_MPa * D_mm / (2 * Sf)
+                        ili_df["Safety Margin (%)"] = (ili_df["Pf (MPa)"] / MAOP_MPa - 1) * 100
+
+                        # --- Dual Unit Conversion ---
+                        if unit == "psig":
+                            ili_df["Pf_display"] = ili_df["Pf (MPa)"] * 145.038
+                            MAOP_display = MAOP_MPa * 145.038
+                            y_title = "Predicted Failure Pressure (psig)"
+                        else:
+                            ili_df["Pf_display"] = ili_df["Pf (MPa)"]
+                            MAOP_display = MAOP_MPa
+                            y_title = "Predicted Failure Pressure (MPa)"
+
+                        # --- Visualization: Failure Pressure Distribution ---
+                        fig1 = go.Figure(go.Scattergl(
+                            x=ili_df["log distance [m]"],
+                            y=ili_df["Pf_display"],
+                            mode="markers",
+                            marker=dict(
+                                color=ili_df["Pf_display"],
+                                colorscale="RdYlGn",
+                                size=6,
+                                colorbar=dict(title=y_title)
+                            ),
+                            text=[
+                                f"Depth: {d:.2f} mm<br>M: {m:.2f}<br>Remaining: {tr:.2f} mm"
+                                for d, m, tr in zip(ili_df["depth [mm]"], ili_df["M"], ili_df["t_remaining"])
+                            ],
+                            hoverinfo="text+x+y"
+                        ))
+
+                        fig1.add_hline(
+                            y=MAOP_display,
+                            line_dash="dash",
+                            line_color="blue",
+                            annotation_text=f"MAOP ({MAOP_display:.1f} {unit})",
+                            annotation_position="top left"
+                        )
+
+                        fig1.update_layout(
+                            title=f"Failure Pressure Distribution ({method})",
+                            xaxis_title="Log Distance (m)",
+                            yaxis_title=y_title,
+                            height=500
+                        )
+                        st.plotly_chart(fig1, use_container_width=True)
+
+                        # --- Visualization: Remaining Wall vs Safe Limit ---
+                        fig2 = go.Figure()
+                        fig2.add_trace(go.Scattergl(
+                            x=ili_df["log distance [m]"],
+                            y=ili_df["t_remaining"],
+                            mode="markers",
+                            marker=dict(
+                                color=ili_df["Safety Margin (%)"],
+                                colorscale="RdYlGn",
+                                size=6,
+                                colorbar=dict(title="Safety Margin (%)")
+                            ),
+                            name="Remaining Wall",
+                            text=[
+                                f"Remaining: {t:.2f} mm<br>Safe Min: {ts:.2f} mm<br>Safety Margin: {sm:.1f}%"
+                                for t, ts, sm in zip(ili_df["t_remaining"], ili_df["t_min_safe (mm)"], ili_df["Safety Margin (%)"])
+                            ],
+                            hoverinfo="text+x+y"
+                        ))
+
+                        fig2.add_hline(
+                            y=ili_df["t_min_safe (mm)"].iloc[0],
+                            line_dash="dash",
+                            line_color="blue",
+                            annotation_text=f"ASME Safe Min = {ili_df['t_min_safe (mm)'].iloc[0]:.2f} mm",
+                            annotation_position="top left"
+                        )
+
+                        fig2.update_layout(
+                            title="Remaining Wall Thickness vs ASME Safe Limit",
+                            xaxis_title="Log Distance (m)",
+                            yaxis_title="Wall Thickness (mm)",
+                            height=500
+                        )
+                        st.plotly_chart(fig2, use_container_width=True)
+
+                        # --- Critical metrics summary ---
+                        weakest = ili_df["Pf (MPa)"].min()
+                        critical_section = ili_df.loc[ili_df["Pf (MPa)"].idxmin(), "log distance [m]"]
+                        t_min_safe = ili_df["t_min_safe (mm)"].min()
+                        t_remaining_min = ili_df["t_remaining"].min()
+
+                        # Create 4 horizontal cards
+                        col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
+
+                        with col1:
+                            st.metric(
+                                "Minimum Failure Pressure",
+                                f"{weakest:.2f} MPa ({weakest * 145.038:.0f} psig)"
+                            )
+
+                        with col2:
+                            st.metric("Critical Location", f"{critical_section:.2f} m")
+
+                        with col3:
+                            st.metric("ASME Safe Wall (t_min_safe)", f"{t_min_safe:.2f} mm")
+
+                        with col4:
+                            st.metric("Minimum Remaining Wall", f"{t_remaining_min:.2f} mm")
+
+
+                        if t_remaining_min < t_min_safe:
+                            st.error("⚠️ FFS STATUS: FAIL — Remaining wall thickness is below ASME safe limit.")
+                        else:
+                            st.success("✅ FFS STATUS: PASS — Pipe section meets ASME B31G requirements.")
+
+
                 # Sub menu: Summary of Minimum Remaining Life
                 with st.expander("Summary of Minimum Remaining Life", expanded=False):
                     st.write("This section summarizes the minimum remaining life predictions from all analysis methods for easy comparison.")
@@ -2268,6 +2566,69 @@ if uploaded_files:
                         )
                     else:
                         st.info("Run at least one analysis method to generate a minimum remaining life summary.")
+
+                # --- Corrosion Growth Rate Hotspot Visualization ---
+                with st.expander("Corrosion Growth Rate Hotspot Map", expanded=False):
+                    st.subheader("Identify Areas of Highest Corrosion Growth Rate")
+
+                    # Use matched defects from previous step (Siamese or Rule-based)
+                    matched_data = None
+                    if "defect_matching_results_siamese" in st.session_state:
+                        matched_data = st.session_state["defect_matching_results_siamese"][0]
+                    elif "defect_matching_results_rule" in st.session_state:
+                        matched_data = st.session_state["defect_matching_results_rule"][0]
+
+                    if matched_data is not None and not matched_data.empty:
+                        matched_df = matched_data.copy()
+
+                        # Calculate corrosion growth rate (CGR)
+                        matched_df["CGR"] = (matched_df["Depth2"] - matched_df["Depth1"]) / (
+                            matched_df["Year2"] - matched_df["Year1"]
+                        )
+
+                        # Clean invalid or negative growth
+                        matched_df = matched_df.replace([np.inf, -np.inf], np.nan).dropna(subset=["CGR"])
+                        matched_df = matched_df[matched_df["CGR"] > 0]
+
+                        if not matched_df.empty:
+                            # Sort by distance for smooth heatmap
+                            matched_df = matched_df.sort_values("Distance1")
+
+                            # Build heatmap
+                            fig_cgr = go.Figure(data=go.Heatmap(
+                                z=[matched_df["CGR"].values],
+                                x=matched_df["Distance1"].values,
+                                colorscale="RdYlGn_r",
+                                colorbar=dict(
+                                    title=dict(
+                                        text="CGR (%/yr)", 
+                                        side="right"  # instead of titleside
+                                    )
+                                ),
+                                hovertemplate="Distance: %{x:.2f} m<br>CGR: %{z:.3f}%/yr<extra></extra>"
+                            ))
+
+
+                            fig_cgr.update_layout(
+                                title="Corrosion Growth Rate Hotspots (Historical Matched Defects)",
+                                xaxis_title="Log Distance [m]",
+                                yaxis_title="",
+                                yaxis=dict(showticklabels=False),
+                                height=250,
+                                margin=dict(l=40, r=40, t=60, b=40)
+                            )
+
+                            st.plotly_chart(fig_cgr, use_container_width=True)
+
+                            # Top 5 hotspot table
+                            top5 = matched_df.nlargest(5, "CGR")[["Distance1", "CGR"]]
+                            st.write("**Top 5 Corrosion Growth Hotspots:**")
+                            st.dataframe(top5.style.format({"Distance1": "{:.2f}", "CGR": "{:.3f}"}))
+                        else:
+                            st.info("No valid positive corrosion growth found between matched years.")
+                    else:
+                        st.info("Matched defect data not available. Please run matching in the previous step.")
+
 
             with tab5:
                 st.title("RBI - Risk Based Inspection")
@@ -2705,7 +3066,7 @@ else:
 # --- Footer
 st.markdown("""<hr style="margin-top: 50px;">""", unsafe_allow_html=True)
 st.markdown("""
-    <div style='text-align: center; font-size: 14px; color: gray;'>
+    <div style='text-align: center; font-size: 14px; color: black;'>
         © 2025 Tim Asset Integrity PHKT | Version 2.5 | Built with ❤️ using Streamlit
     </div>
 """, unsafe_allow_html=True)
