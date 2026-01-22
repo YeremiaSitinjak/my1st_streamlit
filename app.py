@@ -418,55 +418,6 @@ def match_welds_across_years(historical_data, tolerance=0.05):
     
     return pair_df
 
-
-# Improved function to pair welds by proximity across years
-def match_welds_across_years(historical_data, tolerance=0.05):
-    years = sorted(historical_data.keys())
-    all_pairs = []
-
-    for i in range(len(years)-1):
-        year_a = years[i]
-        year_b = years[i+1]
-
-        # More flexible matching for welds
-        df_a = historical_data[year_a][historical_data[year_a]["component/anomaly type"].str.lower().str.contains("weld")]
-        df_b = historical_data[year_b][historical_data[year_b]["component/anomaly type"].str.lower().str.contains("weld")]
-
-        distances_a = df_a["log distance [m]"].values.reshape(-1, 1) if df_a.shape[0] > 0 else np.array([]).reshape(-1, 1)
-        distances_b = df_b["log distance [m]"].values.reshape(-1, 1) if df_b.shape[0] > 0 else np.array([]).reshape(-1, 1)
-
-        if distances_a.shape[0] == 0 or distances_b.shape[0] == 0:
-            all_pairs.append((f"{year_a}-{year_b}", len(df_a), 0, len(df_a)))
-            continue
-
-        # Improved error handling for NearestNeighbors
-        try:
-            model = NearestNeighbors(radius=tolerance)
-            model.fit(distances_b)
-            matches = model.radius_neighbors(distances_a, return_distance=False)
-            pair_count = sum([1 for match in matches if len(match) > 0])
-        except Exception as e:
-            st.error(f"Error in matching algorithm: {e}")
-            pair_count = 0
-            
-        all_pairs.append((f"{year_a}-{year_b}", len(df_a), pair_count, len(df_a) - pair_count))
-
-    st.subheader("Weld Matching Results")
-    pair_df = pd.DataFrame(all_pairs, columns=["Year Pair", "Original Count", "Matched", "Unmatched"])
-    st.dataframe(pair_df)
-    
-    # Add visualization only if there are welds
-    if any(row[1] > 0 for row in all_pairs):
-        fig = px.bar(
-            pair_df, x="Year Pair", y=["Matched", "Unmatched"],
-            title="Matched vs Unmatched Welds Between Consecutive Years",
-            barmode="stack"
-        )
-        st.plotly_chart(fig, use_container_width=True)
-    
-    return pair_df
-
-
 # Function to perform statistical tests between years
 def compare_distributions(historical_data):
     years = sorted(historical_data.keys())
@@ -846,14 +797,11 @@ if uploaded_files:
             st.write(f"Showing anomalies with depth between {selected_min_depth:.1f}% and {selected_max_depth:.1f}%")
 
             # Determine the global min/max for distance across all years
-            all_distances = []
-            for df in historical_data.values():
-                all_distances.extend(df["log distance [m]"].dropna().tolist())
-            if all_distances:
-                min_distance = float(np.nanmin(all_distances))
-                max_distance = float(np.nanmax(all_distances))
-            else:
-                min_distance, max_distance = 0.0, 1.0
+            all_distances = pd.concat(
+                [df["log distance [m]"] for df in historical_data.values()]
+            ).dropna()
+
+            min_distance, max_distance = all_distances.min(), all_distances.max()
 
             # Add Go to Distance UI
             with st.form(key="zoom_form"):
@@ -975,8 +923,23 @@ if uploaded_files:
                         name="Anomaly Center",
                         hovertemplate="Distance: %{x:.2f} m<br>Orientation: %{y:.1f}°<br>Depth: %{marker.color:.2f}%<extra></extra>"
                     ))
-                    for weld_x in weld_positions:
-                        fig.add_vline(x=weld_x, line_width=1, line_dash="dash", line_color="green")
+                    if len(weld_positions) > 0:
+                        xs, ys = [], []
+
+                        for x in weld_positions:
+                            xs.extend([x, x, None])
+                            ys.extend([ymin, ymax, None])
+
+                        fig.add_trace(
+                            go.Scattergl(
+                                x=xs,
+                                y=ys,
+                                mode="lines",
+                                line=dict(color="green", width=1, dash="dash"),
+                                name="Welds",
+                                hoverinfo="skip"
+                            )
+                        )
 
                     fig.update_layout(
                         title=f"Anomaly Distribution in {year}",
