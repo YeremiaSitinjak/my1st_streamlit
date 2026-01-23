@@ -1829,7 +1829,7 @@ if uploaded_files:
                         st.subheader("Corrosion Rate Table (Values in mm)")
                         st.dataframe(
                             matched_df[
-                                ["Year1", "Depth1", "Depth1_mm", "Year2", "Depth2", "Depth2_mm", "Corrosion_Rate_mm_per_year"]
+                                ["Distance1","Year1", "Depth1", "Depth1_mm","Distance2", "Year2", "Depth2", "Depth2_mm", "Corrosion_Rate_mm_per_year"]
                             ],
                             use_container_width=True
                         )
@@ -1857,7 +1857,7 @@ if uploaded_files:
                         st.subheader(f"Predicted Corrosion Depth in {future_year} (mm)")
                         st.dataframe(
                             matched_df[
-                                ["Year2", "Depth2_mm", "Corrosion_Rate_mm_per_year", "Predicted_Depth_mm", "Remaining_Years"]
+                                ["Distance2", "Year2", "Depth2_mm", "Corrosion_Rate_mm_per_year", "Predicted_Depth_mm", "Remaining_Years"]
                             ],
                             use_container_width=True
                         )
