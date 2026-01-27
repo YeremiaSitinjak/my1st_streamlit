@@ -796,6 +796,14 @@ if uploaded_files:
             )
             st.write(f"Showing anomalies with depth between {selected_min_depth:.1f}% and {selected_max_depth:.1f}%")
 
+            # Toggle weld markers
+            st.checkbox(
+                "Show weld positions",
+                value=False,
+                key="show_welds",
+                help="Toggle weld markers on/off to reduce visual clutter"
+            )
+
             # Determine the global min/max for distance across all years
             all_distances = pd.concat(
                 [df["log distance [m]"] for df in historical_data.values()]
@@ -881,8 +889,13 @@ if uploaded_files:
                 y = anomaly_df["clock orientation"]
                 z = anomaly_df.get("depth [%]", pd.Series([0] * len(anomaly_df)))
 
-                # Get weld positions for this year
-                weld_positions = df[df["component/anomaly type"].str.lower().str.contains("weld", na=False)]["log distance [m]"].dropna().unique()
+                # Get weld positions for this year (only if enabled)
+                if st.session_state.show_welds:
+                    weld_positions = df[
+                        df["component/anomaly type"].str.lower().str.contains("weld", na=False)
+                    ]["log distance [m]"].dropna().unique()
+                else:
+                    weld_positions = []
 
                 # Add rectangles for each anomaly
                 shapes = []
@@ -923,7 +936,7 @@ if uploaded_files:
                         name="Anomaly Center",
                         hovertemplate="Distance: %{x:.2f} m<br>Orientation: %{y:.1f}°<br>Depth: %{marker.color:.2f}%<extra></extra>"
                     ))
-                    if len(weld_positions) > 0:
+                    if st.session_state.show_welds and len(weld_positions) > 0:
                         xs, ys = [], []
 
                         for x in weld_positions:
@@ -974,17 +987,18 @@ if uploaded_files:
                     ))
 
                     # --- 2. Add circular weld rings (wrapped) ---
-                    theta = np.linspace(0, 2 * np.pi, 60)
-                    for weld_x in weld_positions:
-                        fig.add_trace(go.Scatter3d(
-                            x=[weld_x] * len(theta),
-                            y=radius * np.cos(theta),
-                            z=radius * np.sin(theta),
-                            mode="lines",
-                            line=dict(color="green", width=3),
-                            name=f"Weld @ {weld_x:.2f} m",
-                            hoverinfo="none"
-                        ))
+                    if st.session_state.show_welds:
+                        theta = np.linspace(0, 2 * np.pi, 60)
+                        for weld_x in weld_positions:
+                            fig.add_trace(go.Scatter3d(
+                                x=[weld_x] * len(theta),
+                                y=radius * np.cos(theta),
+                                z=radius * np.sin(theta),
+                                mode="lines",
+                                line=dict(color="green", width=3),
+                                name=f"Weld @ {weld_x:.2f} m",
+                                hoverinfo="none"
+                            ))
 
                     # --- 3. Optional: pipe body surface (gives solid tube look) ---
                     pipe_x = np.linspace(min(x), max(x), 80)
@@ -1789,6 +1803,15 @@ if uploaded_files:
                         step=0.1
                     )
 
+                    # Ask user for minimum required thickness (Tmin)
+                    t_min = st.number_input(
+                        "Enter minimum allowable pipe thickness, Tmin (mm):",
+                        min_value=0.1,
+                        value=2.0,   # <-- default Tmin
+                        step=0.1,
+                        help="Remaining life will be calculated until this minimum thickness is reached, not zero."
+                    )
+
                     # Ensure required columns exist and are numeric
                     for col in ["Depth1", "Depth2"]:
                         if col not in matched_df.columns:
@@ -1844,13 +1867,23 @@ if uploaded_files:
                         )
                         
                         # formula for remaining life
-                        st.write("**Remaining Life Calculation:**")
-                        st.latex(r"\textbf{Remaining Life (years)} = \frac{\text{Pipe Thickness} - \text{Predicted Depth}}{\text{Corrosion Rate (mm/year)}}")
+                        st.write("**Remaining Life Calculation (Based on Tmin):**")
+                        st.latex(
+                            r"\textbf{Remaining Life (years)} = \frac{(T_{pipe} - T_{min}) - \text{Predicted Depth}}{\text{Corrosion Rate (mm/year)}}"
+                        )
 
                         matched_df["Predicted_Depth_mm"] = matched_df["Depth2_mm"] + matched_df["Corrosion_Rate_mm_per_year"] * (future_year - matched_df["Year2"])
 
-                        # Calculate remaining years until 100% wall loss
-                        matched_df["Remaining_Years"] = (pipe_thickness - matched_df["Predicted_Depth_mm"]) / matched_df["Corrosion_Rate_mm_per_year"]
+                        # Remaining allowable metal before reaching Tmin
+                        matched_df["Remaining_Allowable_mm"] = (
+                            pipe_thickness - t_min - matched_df["Predicted_Depth_mm"]
+                        )
+
+                        # Remaining life until Tmin is reached
+                        matched_df["Remaining_Years"] = (
+                            matched_df["Remaining_Allowable_mm"] /
+                            matched_df["Corrosion_Rate_mm_per_year"]
+                        )
                         matched_df["Remaining_Years"] = matched_df["Remaining_Years"].apply(lambda x: round(x, 1) if x > 0 else 0)
 
                         # Show prediction table
