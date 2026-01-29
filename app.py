@@ -175,17 +175,34 @@ inject_custom_styles()
 @st.cache_data
 def preprocess_data(df):
     df.columns = df.columns.str.strip().str.lower()
+    
+    # Mapping for column names if they differ
+    column_mapping = {
+        "anomaly type / component type": "component/anomaly type",
+        "o'clock orientation": "clock orientation"
+    }
+    df.rename(columns=column_mapping, inplace=True)
+    
     required_columns = ["log distance [m]", "component/anomaly type", "clock orientation"]
     for col in required_columns:
         if col not in df.columns:
             df[col] = np.nan
-    numeric_cols = ["width [mm]", "length [mm]", "depth [%]"]
+            
+    # Ensure numeric types are strictly enforced
+    # Adding log distance and clock orientation to this list
+    numeric_cols = ["width [mm]", "length [mm]", "depth [%]", "log distance [m]"]
     for col in numeric_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+            
     df["clock orientation"] = df["clock orientation"].apply(convert_clock_orientation)
+    df["clock orientation"] = pd.to_numeric(df["clock orientation"], errors="coerce")
+    
     df["component/anomaly type"] = df["component/anomaly type"].astype(str)
+    
+    # Drop rows where essential matching data is missing
     df = df.dropna(subset=["log distance [m]"])
+    
     return df
 
 # Function to convert "clock orientation" to degrees
@@ -202,7 +219,6 @@ def convert_clock_orientation(val):
             return val
         return np.nan
     except Exception as e:
-        st.error(f"Error converting clock orientation: {e}")
         return np.nan
 
 #function to convert mm to degrees based on pipe diameter
@@ -594,37 +610,104 @@ def cached_rule_based_defect_matching(historical_data, defect_tol_pct, pos_tol):
     matched_rows = []
     unmatched_rows = []
     years = sorted(historical_data.keys())
+
     for i, year in enumerate(years[:-1]):
         df1 = historical_data[year]
         df2 = historical_data[years[i+1]]
+        
+        # Filter for anomalies
         anomalies1 = df1[df1["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
         anomalies2 = df2[df2["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
+        
+        # Ensure numeric types are strictly enforced to avoid string arithmetic errors
+        # Added depth [%] to ensure downstream calculations (like CGR) don't fail
+        cols_to_numeric = ["width [mm]", "length [mm]", "log distance [m]", "clock orientation", "depth [%]"]
+        for col in cols_to_numeric:
+            if col in anomalies1.columns:
+                anomalies1[col] = pd.to_numeric(anomalies1[col], errors='coerce')
+            if col in anomalies2.columns:
+                anomalies2[col] = pd.to_numeric(anomalies2[col], errors='coerce')
+        
+        # Drop rows where critical matching columns became NaN (depth is not critical for matching, but for analysis)
+        anomalies1 = anomalies1.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
+        anomalies2 = anomalies2.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
 
-        for idx1, row1 in anomalies1.iterrows():
-            width_tol = row1["width [mm]"] * defect_tol_pct
-            length_tol = row1["length [mm]"] * defect_tol_pct
-            matches = anomalies2[
-                (abs(anomalies2["width [mm]"] - row1["width [mm]"]) <= width_tol) &
-                (abs(anomalies2["length [mm]"] - row1["length [mm]"]) <= length_tol) &
-                (abs(anomalies2["log distance [m]"] - row1["log distance [m]"]) <= pos_tol) &
-                (abs(anomalies2["clock orientation"] - row1["clock orientation"]) <= pos_tol)
-            ]
-            if not matches.empty:
-                for idx2, row2 in matches.iterrows():
-                    matched_rows.append({
-                        "Year1": year, "Index1": idx1, "Distance1": row1["log distance [m]"], "Orientation1": row1["clock orientation"],
-                        "Width1": row1["width [mm]"], "Length1": row1["length [mm]"],"Depth1": row1.get("depth [%]", np.nan),
-                        "Year2": years[i+1], "Index2": idx2, "Distance2": row2["log distance [m]"], "Orientation2": row2["clock orientation"],
-                        "Width2": row2["width [mm]"], "Length2": row2["length [mm]"],"Depth2": row2.get("depth [%]", np.nan)
-                    })
-            else:
+        if anomalies1.empty:
+            continue
+            
+        if anomalies2.empty:
+            # If second year has no anomalies, all of year 1 are unmatched
+            for idx1, row1 in anomalies1.iterrows():
                 unmatched_rows.append({
                     "Year": year, "Index": idx1, "Distance": row1["log distance [m]"], "Orientation": row1["clock orientation"],
                     "Width": row1["width [mm]"], "Length": row1["length [mm]"],"Depth": row1.get("depth [%]", np.nan)
                 })
+            continue
+
+        # Prepare data for NearestNeighbors
+        # We use Chebyshev distance to simulate the rectangular box check:
+        # max(|x1-x2|, |y1-y2|) <= radius is equivalent to |x1-x2|<=radius AND |y1-y2|<=radius
+        X1 = anomalies1[["log distance [m]", "clock orientation"]].values
+        X2 = anomalies2[["log distance [m]", "clock orientation"]].values
+
+        # Use NearestNeighbors for efficient spatial lookup
+        # Chebyshev metric corresponds to the rectangular tolerance window
+        nn = NearestNeighbors(radius=pos_tol, metric='chebyshev')
+        nn.fit(X2)
+        
+        # radius_neighbors returns (distances, indices)
+        # indices is an array of arrays, where each sub-array contains indices of neighbors in X2
+        _, neighbor_indices = nn.radius_neighbors(X1)
+
+        # Iterate over year 1 anomalies and their found spatial neighbors
+        for j, (idx1, row1) in enumerate(anomalies1.iterrows()):
+            candidates_idx = neighbor_indices[j]
+            
+            matched = False
+            
+            if len(candidates_idx) > 0:
+                width_tol = row1["width [mm]"] * defect_tol_pct
+                length_tol = row1["length [mm]"] * defect_tol_pct
+                
+                # Retrieve candidate rows from anomalies2 using the indices (iloc)
+                candidates = anomalies2.iloc[candidates_idx]
+                
+                # Apply secondary filtering: Width and Length tolerances
+                valid_matches = candidates[
+                    (abs(candidates["width [mm]"] - row1["width [mm]"]) <= width_tol) &
+                    (abs(candidates["length [mm]"] - row1["length [mm]"]) <= length_tol)
+                ]
+                
+                if not valid_matches.empty:
+                    matched = True
+                    for idx2, row2 in valid_matches.iterrows():
+                        matched_rows.append({
+                            "Year1": year, "Index1": idx1, "Distance1": row1["log distance [m]"], "Orientation1": row1["clock orientation"],
+                            "Width1": row1["width [mm]"], "Length1": row1["length [mm]"], "Depth1": row1.get("depth [%]", np.nan),
+                            "Year2": years[i+1], "Index2": idx2, "Distance2": row2["log distance [m]"], "Orientation2": row2["clock orientation"],
+                            "Width2": row2["width [mm]"], "Length2": row2["length [mm]"], "Depth2": row2.get("depth [%]", np.nan)
+                        })
+
+            if not matched:
+                unmatched_rows.append({
+                    "Year": year, "Index": idx1, "Distance": row1["log distance [m]"], "Orientation": row1["clock orientation"],
+                    "Width": row1["width [mm]"], "Length": row1["length [mm]"], "Depth": row1.get("depth [%]", np.nan)
+                })
 
     matched_df = pd.DataFrame(matched_rows)
     unmatched_df = pd.DataFrame(unmatched_rows)
+    
+    # Ensure columns exist even if empty
+    if matched_df.empty:
+        matched_df = pd.DataFrame(columns=[
+            "Year1", "Index1", "Distance1", "Orientation1", "Width1", "Length1", "Depth1",
+            "Year2", "Index2", "Distance2", "Orientation2", "Width2", "Length2", "Depth2"
+        ])
+    if unmatched_df.empty:
+        unmatched_df = pd.DataFrame(columns=[
+            "Year", "Index", "Distance", "Orientation", "Width", "Length", "Depth"
+        ])
+        
     return matched_df, unmatched_df
 
 
@@ -1254,8 +1337,10 @@ if uploaded_files:
                                 all_anomalies = pd.concat(all_anomalies, ignore_index=True)
 
                                 # Ensure numeric
-                                all_anomalies["width [mm]"] = pd.to_numeric(all_anomalies["width [mm]"], errors="coerce")
-                                all_anomalies["length [mm]"] = pd.to_numeric(all_anomalies["length [mm]"], errors="coerce")
+                                cols_to_numeric = ["width [mm]", "length [mm]", "log distance [m]", "clock orientation"]
+                                for col in cols_to_numeric:
+                                    all_anomalies[col] = pd.to_numeric(all_anomalies[col], errors="coerce")
+                                    
                                 all_anomalies = all_anomalies.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
 
                                 # Find overlapping/matched defects between years
@@ -2576,6 +2661,10 @@ if uploaded_files:
 
                     if matched_data is not None and not matched_data.empty:
                         matched_df = matched_data.copy()
+
+                        # Ensure numeric types
+                        for col in ["Depth1", "Depth2", "Year1", "Year2"]:
+                            matched_df[col] = pd.to_numeric(matched_df[col], errors="coerce")
 
                         # Calculate corrosion growth rate (CGR)
                         matched_df["CGR"] = (matched_df["Depth2"] - matched_df["Depth1"]) / (
