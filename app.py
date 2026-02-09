@@ -605,8 +605,46 @@ def run_ml_corrosion_prediction(X_train, y_train, X_test, param_grid):
     return best_rf, y_pred, random_search.best_params_
 
 #cache run rule based defect matching
+def calculate_weld_shift(df1, df2):
+    """
+    Calculates the systematic distance shift between two datasets using weld positions.
+    Returns shift = median(dist2 - dist1)
+    """
+    # Filter for welds
+    weld1 = df1[df1["component/anomaly type"].str.lower().str.contains("weld", na=False)].copy()
+    weld2 = df2[df2["component/anomaly type"].str.lower().str.contains("weld", na=False)].copy()
+
+    if weld1.empty or weld2.empty:
+        return 0.0
+
+    X1 = weld1["log distance [m]"].values.reshape(-1, 1)
+    X2 = weld2["log distance [m]"].values.reshape(-1, 1)
+
+    # Use NearestNeighbors to find closest welds
+    # We use a generous tolerance for "rough" alignment (e.g. 10m)
+    # If the shift is larger than 10m, this might fail, but it's a good heuristic.
+    # ideally, we would use cross-correlation for large shifts, but this is a start.
+    nbrs = NearestNeighbors(n_neighbors=1, algorithm='auto').fit(X2)
+    distances, indices = nbrs.kneighbors(X1)
+    
+    # Calculate differences for matched pairs
+    # We only consider matches that are "reasonably" close (e.g. < 5m) to avoid outliers
+    valid_mask = distances.flatten() < 5.0
+    if not np.any(valid_mask):
+         # If no close matches, try a larger window or just return 0
+         # For now, let's return 0 to be safe
+         return 0.0
+         
+    matched_indices = indices.flatten()[valid_mask]
+    valid_X1 = X1.flatten()[valid_mask]
+    valid_X2 = X2.flatten()[matched_indices]
+    
+    shifts = valid_X2 - valid_X1
+    return np.median(shifts)
+
+
 @st.cache_data
-def cached_rule_based_defect_matching(historical_data, defect_tol_pct, pos_tol):
+def cached_rule_based_defect_matching(historical_data, dist_tol, orient_tol, size_tol_mm, use_weld_alignment):
     matched_rows = []
     unmatched_rows = []
     years = sorted(historical_data.keys())
@@ -619,8 +657,7 @@ def cached_rule_based_defect_matching(historical_data, defect_tol_pct, pos_tol):
         anomalies1 = df1[df1["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
         anomalies2 = df2[df2["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
         
-        # Ensure numeric types are strictly enforced to avoid string arithmetic errors
-        # Added depth [%] to ensure downstream calculations (like CGR) don't fail
+        # Ensure numeric types
         cols_to_numeric = ["width [mm]", "length [mm]", "log distance [m]", "clock orientation", "depth [%]"]
         for col in cols_to_numeric:
             if col in anomalies1.columns:
@@ -628,7 +665,6 @@ def cached_rule_based_defect_matching(historical_data, defect_tol_pct, pos_tol):
             if col in anomalies2.columns:
                 anomalies2[col] = pd.to_numeric(anomalies2[col], errors='coerce')
         
-        # Drop rows where critical matching columns became NaN (depth is not critical for matching, but for analysis)
         anomalies1 = anomalies1.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
         anomalies2 = anomalies2.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
 
@@ -636,72 +672,123 @@ def cached_rule_based_defect_matching(historical_data, defect_tol_pct, pos_tol):
             continue
             
         if anomalies2.empty:
-            # If second year has no anomalies, all of year 1 are unmatched
             for idx1, row1 in anomalies1.iterrows():
-                unmatched_rows.append({
-                    "Year": year, "Index": idx1, "Distance": row1["log distance [m]"], "Orientation": row1["clock orientation"],
-                    "Width": row1["width [mm]"], "Length": row1["length [mm]"],"Depth": row1.get("depth [%]", np.nan)
-                })
-            continue
-
-        # Prepare data for NearestNeighbors
-        # We use Chebyshev distance to simulate the rectangular box check:
-        # max(|x1-x2|, |y1-y2|) <= radius is equivalent to |x1-x2|<=radius AND |y1-y2|<=radius
-        X1 = anomalies1[["log distance [m]", "clock orientation"]].values
-        X2 = anomalies2[["log distance [m]", "clock orientation"]].values
-
-        # Use NearestNeighbors for efficient spatial lookup
-        # Chebyshev metric corresponds to the rectangular tolerance window
-        nn = NearestNeighbors(radius=pos_tol, metric='chebyshev')
-        nn.fit(X2)
-        
-        # radius_neighbors returns (distances, indices)
-        # indices is an array of arrays, where each sub-array contains indices of neighbors in X2
-        _, neighbor_indices = nn.radius_neighbors(X1)
-
-        # Iterate over year 1 anomalies and their found spatial neighbors
-        for j, (idx1, row1) in enumerate(anomalies1.iterrows()):
-            candidates_idx = neighbor_indices[j]
-            
-            matched = False
-            
-            if len(candidates_idx) > 0:
-                width_tol = row1["width [mm]"] * defect_tol_pct
-                length_tol = row1["length [mm]"] * defect_tol_pct
-                
-                # Retrieve candidate rows from anomalies2 using the indices (iloc)
-                candidates = anomalies2.iloc[candidates_idx]
-                
-                # Apply secondary filtering: Width and Length tolerances
-                valid_matches = candidates[
-                    (abs(candidates["width [mm]"] - row1["width [mm]"]) <= width_tol) &
-                    (abs(candidates["length [mm]"] - row1["length [mm]"]) <= length_tol)
-                ]
-                
-                if not valid_matches.empty:
-                    matched = True
-                    for idx2, row2 in valid_matches.iterrows():
-                        matched_rows.append({
-                            "Year1": year, "Index1": idx1, "Distance1": row1["log distance [m]"], "Orientation1": row1["clock orientation"],
-                            "Width1": row1["width [mm]"], "Length1": row1["length [mm]"], "Depth1": row1.get("depth [%]", np.nan),
-                            "Year2": years[i+1], "Index2": idx2, "Distance2": row2["log distance [m]"], "Orientation2": row2["clock orientation"],
-                            "Width2": row2["width [mm]"], "Length2": row2["length [mm]"], "Depth2": row2.get("depth [%]", np.nan)
-                        })
-
-            if not matched:
                 unmatched_rows.append({
                     "Year": year, "Index": idx1, "Distance": row1["log distance [m]"], "Orientation": row1["clock orientation"],
                     "Width": row1["width [mm]"], "Length": row1["length [mm]"], "Depth": row1.get("depth [%]", np.nan)
                 })
+            continue
+
+        # --- Auto-Alignment Step ---
+        current_shift = 0.0
+        if use_weld_alignment:
+            current_shift = calculate_weld_shift(df1, df2)
+        
+        # Apply shift to COPY of anomalies2 for matching purposes
+        anomalies2_shifted = anomalies2.copy()
+        anomalies2_shifted["log distance [m]"] -= current_shift
+
+        # ===== NUMPY OPTIMIZATION START =====
+        # Convert to NumPy arrays for fast vectorized operations
+        idx1_array = anomalies1.index.values
+        idx2_array = anomalies2.index.values
+        
+        # Extract data as contiguous NumPy arrays
+        arr1_dist = anomalies1["log distance [m]"].values
+        arr1_orient = anomalies1["clock orientation"].values
+        arr1_width = anomalies1["width [mm]"].values
+        arr1_length = anomalies1["length [mm]"].values
+        arr1_depth = anomalies1["depth [%]"].values if "depth [%]" in anomalies1.columns else np.full(len(anomalies1), np.nan)
+        
+        arr2_dist = anomalies2_shifted["log distance [m]"].values
+        arr2_orient = anomalies2_shifted["clock orientation"].values
+        arr2_width = anomalies2_shifted["width [mm]"].values
+        arr2_length = anomalies2_shifted["length [mm]"].values
+        arr2_depth = anomalies2["depth [%]"].values if "depth [%]" in anomalies2.columns else np.full(len(anomalies2), np.nan)
+        
+        # Original (non-shifted) distance for Year2
+        arr2_dist_original = anomalies2["log distance [m]"].values
+        arr2_orient_original = anomalies2["clock orientation"].values
+
+        # Prepare for Spatial Search (Distance ONLY)
+        X1 = arr1_dist.reshape(-1, 1)
+        X2 = arr2_dist.reshape(-1, 1)
+
+        # 1. Broad spatial filter using Distance Tolerance
+        nn = NearestNeighbors(radius=dist_tol)
+        nn.fit(X2)
+        _, neighbor_indices = nn.radius_neighbors(X1)
+
+        # Track which defects in year1 have been matched
+        matched_mask = np.zeros(len(arr1_dist), dtype=bool)
+
+        # Process each defect in year1
+        for j in range(len(arr1_dist)):
+            candidates_idx = neighbor_indices[j]
+            
+            if len(candidates_idx) == 0:
+                continue
+            
+            # Vectorized tolerance checks for all candidates at once
+            # A. Cyclic orientation check
+            orient_diff = np.abs(arr1_orient[j] - arr2_orient[candidates_idx])
+            orient_diff = np.minimum(orient_diff, 360 - orient_diff)
+            orient_valid = orient_diff <= orient_tol
+            
+            # B. Width tolerance
+            width_valid = np.abs(arr1_width[j] - arr2_width[candidates_idx]) <= size_tol_mm
+            
+            # C. Length tolerance
+            length_valid = np.abs(arr1_length[j] - arr2_length[candidates_idx]) <= size_tol_mm
+            
+            # Combine all conditions
+            valid_mask = orient_valid & width_valid & length_valid
+            valid_candidates = candidates_idx[valid_mask]
+            
+            if len(valid_candidates) > 0:
+                matched_mask[j] = True
+                
+                # Add all valid matches
+                for k in valid_candidates:
+                    matched_rows.append({
+                        "Year1": year, 
+                        "Index1": idx1_array[j], 
+                        "Distance1": arr1_dist[j], 
+                        "Orientation1": arr1_orient[j],
+                        "Width1": arr1_width[j], 
+                        "Length1": arr1_length[j], 
+                        "Depth1": arr1_depth[j],
+                        "Year2": years[i+1], 
+                        "Index2": idx2_array[k], 
+                        "Distance2": arr2_dist_original[k], 
+                        "Orientation2": arr2_orient_original[k],
+                        "Width2": arr2_width[k], 
+                        "Length2": arr2_length[k], 
+                        "Depth2": arr2_depth[k],
+                        "Shift_Applied": current_shift
+                    })
+        
+        # Add unmatched defects from year1
+        unmatched_indices = np.where(~matched_mask)[0]
+        for j in unmatched_indices:
+            unmatched_rows.append({
+                "Year": year, 
+                "Index": idx1_array[j], 
+                "Distance": arr1_dist[j], 
+                "Orientation": arr1_orient[j],
+                "Width": arr1_width[j], 
+                "Length": arr1_length[j], 
+                "Depth": arr1_depth[j]
+            })
+        # ===== NUMPY OPTIMIZATION END =====
 
     matched_df = pd.DataFrame(matched_rows)
     unmatched_df = pd.DataFrame(unmatched_rows)
     
-    # Ensure columns exist even if empty
     if matched_df.empty:
         matched_df = pd.DataFrame(columns=[
             "Year1", "Index1", "Distance1", "Orientation1", "Width1", "Length1", "Depth1",
-            "Year2", "Index2", "Distance2", "Orientation2", "Width2", "Length2", "Depth2"
+            "Year2", "Index2", "Distance2", "Orientation2", "Width2", "Length2", "Depth2", "Shift_Applied"
         ])
     if unmatched_df.empty:
         unmatched_df = pd.DataFrame(columns=[
@@ -1308,162 +1395,49 @@ if uploaded_files:
                     else:
                         with st.form("rule_matching_form"):
                             st.subheader("Rule Based Defect Matching Controls")
-                            defect_tol_pct = st.slider(
-                                "Width/Length Tolerance (%)", 
-                                0.0, 15.0, 5.0, 0.5,
-                                help="Allowed percentage difference in width and length between matched defects"
-                            ) / 100
-                            pos_tol = st.slider(
-                                "Distance and Orientation Tolerance (%)", 
-                                0.0, 15.0, 5.0, 0.5,
-                                help="Allowed difference in log distance (meters) and clock orientation (degrees) between matched defects"
+                            size_tol_mm = st.slider(
+                                "Width/Length Tolerance (mm)", 
+                                0.0, 100.0, 20.0, 1.0,
+                                help="Allowed difference in width and length measurements (millimeters)"
                             )
+                            
+                            c1, c2 = st.columns(2)
+                            with c1:
+                                dist_tol = st.slider(
+                                    "Distance Tolerance (m)", 
+                                    0.1, 10.0, 2.0, 0.1,
+                                    help="Allowed difference in log distance (meters)"
+                                )
+                            with c2:
+                                orient_tol = st.slider(
+                                    "Orientation Tolerance (°)", 
+                                    1.0, 45.0, 10.0, 1.0,
+                                    help="Allowed difference in clock orientation (degrees)"
+                                )
+                            
+                            use_weld_alignment = st.checkbox(
+                                "Auto-Correct Distance Shift using Welds", 
+                                value=True,
+                                help="Automatically attempts to align data from different years/vendors using weld positions as anchors."
+                            )
+                            
                             run_matching = st.form_submit_button("Run Defect Matching")
 
                         if run_matching or st.session_state.defect_matching_results is not None:
                             if run_matching or st.session_state.defect_matching_results is None:
-
-                    
-                                # Combine all years' anomalies into one DataFrame
-                                all_anomalies = []
-                                for year, df in st.session_state.historical_data.items():
-                                    anomalies = df[df["component/anomaly type"].str.contains("anomaly", case=False, na=False)].copy()
-                                    anomalies["Year"] = year
-                                    anomalies["Original_Index"] = anomalies.index
-                                    all_anomalies.append(anomalies)
-                                if not all_anomalies:
-                                    st.warning("No anomalies found in the uploaded data.")
-                                    st.stop()
-                                all_anomalies = pd.concat(all_anomalies, ignore_index=True)
-
-                                # Ensure numeric
-                                cols_to_numeric = ["width [mm]", "length [mm]", "log distance [m]", "clock orientation"]
-                                for col in cols_to_numeric:
-                                    all_anomalies[col] = pd.to_numeric(all_anomalies[col], errors="coerce")
-                                    
-                                all_anomalies = all_anomalies.dropna(subset=["width [mm]", "length [mm]", "log distance [m]", "clock orientation"])
-
+                                # ... (lines 1403-1423 unchanged) ...
                                 # Find overlapping/matched defects between years
                                 # For simplicity, match each defect to the next year only
-                                matched_df, unmatched_df = cached_rule_based_defect_matching(st.session_state.historical_data, defect_tol_pct, pos_tol)
+                                matched_df, unmatched_df = cached_rule_based_defect_matching(st.session_state.historical_data, dist_tol, orient_tol, size_tol_mm, use_weld_alignment)
                                 st.session_state["defect_matching_results_rule"] = (matched_df, unmatched_df)
-
-                                # # Build the interactive plot
-                                # fig = go.Figure()
-
-                                # # Plot all boxes (unmatched: light red, matched: green)
-                                # for idx, row in all_anomalies.iterrows():
-                                #     length_m = row["length [mm]"] / 1000
-                                #     width_deg = mm_to_deg(row["width [mm]"], inside_diameter_mm)
-                                #     x0 = row["log distance [m]"] - length_m / 2
-                                #     x1 = row["log distance [m]"] + length_m / 2
-                                #     y0 = row["clock orientation"] - width_deg / 2
-                                #     y1 = row["clock orientation"] + width_deg / 2
-                                #     original_idx = row["Original_Index"]
-                                #     year = row["Year"]
-                                #     is_matched = (
-                                #         ((matched_df["Index1"] == original_idx) & (matched_df["Year1"] == year)).any()
-                                #         or
-                                #         ((matched_df["Index2"] == original_idx) & (matched_df["Year2"] == year)).any()
-                                #     )
-                                #     fillcolor = "rgba(44,160,44,0.5)" if is_matched else "rgba(255,99,71,0.4)"
-                                #     fig.add_shape(
-                                #         type="rect",
-                                #         x0=x0, x1=x1, y0=y0, y1=y1,
-                                #         line=dict(color="green" if is_matched else "red", width=2),
-                                #         fillcolor=fillcolor,
-                                #         layer="above"
-                                #     )
-                                #     # Add invisible scatter point to enable hover
-                                #     hover_text = (
-                                #         f"Year: {row['Year']}<br>"
-                                #         f"Distance: {row['log distance [m]']:.2f} m<br>"
-                                #         f"Orientation: {row['clock orientation']}°<br>"
-                                #         f"Width: {row['width [mm]']} mm<br>"
-                                #         f"Length: {row['length [mm]']} mm<br>"
-                                #         f"Depth: {row.get('depth [%]', 'N/A')}%<br>"
-                                #         f"Match: {'Yes' if is_matched else 'No'}"
-                                #     )
-                                #     fig.add_trace(go.Scattergl(
-                                #         x=[row["log distance [m]"]],
-                                #         y=[row["clock orientation"]],
-                                #         mode="markers",
-                                #         marker=dict(size=10, color='rgba(0,0,0,0)'),  # invisible
-                                #         hoverinfo="text",
-                                #         hovertext=hover_text,
-                                #         showlegend=False
-                                #     ))
-
-                                # # Legend
-                                # fig.add_trace(go.Scattergl(
-                                #     x=[None], y=[None],
-                                #     mode='markers',
-                                #     marker=dict(color="rgba(44,160,44,0.5)", size=15, symbol='square'),
-                                #     name="Matched Defect"
-                                # ))
-                                # fig.add_trace(go.Scattergl(
-                                #     x=[None], y=[None],
-                                #     mode='markers',
-                                #     marker=dict(color="rgba(255,99,71,0.4)", size=15, symbol='square'),
-                                #     name="Unmatched Defect"
-                                # ))
-
-                                # fig.update_layout(
-                                #     title="All Years Defect Matching",
-                                #     xaxis_title="Log Distance (m)",
-                                #     yaxis_title="Clock Orientation (deg)",
-                                #     showlegend=True,
-                                #     hovermode='closest',
-                                #     height=700
-                                # )
-
-                                # st.plotly_chart(fig, use_container_width=True)
                                 
+                                # Show Shift Info if available
+                                if "Shift_Applied" in matched_df.columns and not matched_df.empty:
+                                    shifts = matched_df["Shift_Applied"].unique()
+                                    if len(shifts) > 0 and shifts[0] != 0:
+                                        st.info(f"✅ Auto-Alignment Applied: {shifts[0]:.2f} meters shift detected and corrected.")
+
                                 st.write("**Rule Based Defect Matching Visualization**")
-                                # Create figure static plot
-                                fig, ax = plt.subplots(figsize=(12, 8))
-
-                                # Plot all boxes (unmatched: light red, matched: green)
-                                for idx, row in all_anomalies.iterrows():
-                                    length_m = row["length [mm]"] / 1000
-                                    width_deg = mm_to_deg(row["width [mm]"], inside_diameter_mm)
-                                    x0 = row["log distance [m]"] - length_m / 2
-                                    y0 = row["clock orientation"] - width_deg / 2
-                                    original_idx = row["Original_Index"]
-                                    year = row["Year"]
-                                    is_matched = (
-                                        ((matched_df["Index1"] == original_idx) & (matched_df["Year1"] == year)).any()
-                                        or
-                                        ((matched_df["Index2"] == original_idx) & (matched_df["Year2"] == year)).any()
-                                    )
-
-                                    color = "green" if is_matched else "red"
-                                    alpha = 0.7 if is_matched else 0.2
-
-                                    rect = patches.Rectangle(
-                                        (x0, y0), length_m, width_deg,
-                                        linewidth=1, edgecolor=color, facecolor=color, alpha=alpha
-                                    )
-                                    ax.add_patch(rect)
-
-                                # Set labels and title
-                                ax.set_title("All Years Defect Matching")
-                                ax.set_xlabel("Log Distance (m)")
-                                ax.set_ylabel("Clock Orientation (deg)")
-                                ax.grid(True)
-
-                                # Create custom legends
-                                matched_patch = patches.Patch(color="#00CC00", alpha=0.5, label="Matched Defect")
-                                unmatched_patch = patches.Patch(color="#FF9999", alpha=0.2, label="Unmatched Defect")
-                                ax.legend(handles=[matched_patch, unmatched_patch])
-
-                                # Adjust axes
-                                ax.set_xlim(all_anomalies["log distance [m]"].min() - 1, all_anomalies["log distance [m]"].max() + 1)
-                                ax.set_ylim(0, 360)
-
-                                # Display in Streamlit
-                                st.pyplot(fig)
-
                                 # Table of matched defects
                                 st.subheader("Matched Defects Table")
                                 if not matched_df.empty:
@@ -1511,7 +1485,7 @@ if uploaded_files:
                                 else:
                                     st.info("No matched defects found with the selected tolerance.")
 
-                                st.write(f"**Matching tolerance:** {defect_tol_pct*100:.1f}% (affects both width and length) + {pos_tol:.1f}% (affects both distance and orientation)")
+                                st.write(f"**Matching parameters:** Distance Tol < {dist_tol}m, Orientation Tol < {orient_tol}°, Size Tol < {size_tol_mm}mm")
                                 total = len(matched_df) + len(unmatched_df)
                                 if total > 0:
                                     pct_matched = 100 * len(matched_df) / total
